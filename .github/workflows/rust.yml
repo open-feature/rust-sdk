@@ -33,6 +33,11 @@ jobs:
       - name: Build
         run: cargo build --verbose
 
+      - name: Build without default features
+        run: |
+          cargo build --verbose --no-default-features
+          cargo build --verbose --no-default-features --features structured-logging,serde_json
+
       - name: Run tests
         run: cargo test --verbose
 

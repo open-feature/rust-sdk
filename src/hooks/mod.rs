@@ -8,7 +8,9 @@ use crate::{
 mod data;
 pub use data::HookData;
 
+#[cfg(feature = "logging")]
 mod logging;
+#[cfg(feature = "logging")]
 pub use logging::LoggingHook;
 
 // ============================================================

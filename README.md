@@ -307,6 +307,7 @@ let client = api.create_client().with_logging_hook(true);
 ```
 
 Both **text** and **structured** logging are supported.
+The logging hook needs the `logging` feature, which is enabled by default.
 To enable **structured** logging, enable feature `structured-logging` in your `Cargo.toml`:
 
 ```toml
