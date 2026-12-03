@@ -212,6 +212,20 @@ impl From<StructValue> for Value {
     }
 }
 
+impl TryFrom<Value> for StructValue {
+    type Error = crate::EvaluationError;
+
+    fn try_from(value: Value) -> Result<Self, Self::Error> {
+        match value {
+            Value::Struct(value) => Ok(value),
+            _ => Err(crate::EvaluationError::builder()
+                .code(crate::EvaluationErrorCode::TypeMismatch)
+                .message("Value is not a struct")
+                .build()),
+        }
+    }
+}
+
 impl StructValue {
     /// Append given `key` and `value` to `self` and return it.
     #[must_use]
