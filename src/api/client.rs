@@ -283,8 +283,24 @@ impl Client {
 
         // INFO: The provider and the hooks see the default value as a `StructValue`; the caller
         // keeps its own typed default for the fallback below. If the typed default cannot be
-        // converted to a `StructValue`, an empty struct is passed on instead.
-        let struct_default: StructValue = default_value.clone().try_into().unwrap_or_default();
+        // converted to a `StructValue`, there is nothing meaningful to pass to the provider or
+        // the hooks, so the failure surfaces as an error here instead of substituting an
+        // empty struct.
+        let struct_default: StructValue = match default_value.clone().try_into() {
+            Ok(value) => value,
+            Err(_) => {
+                return EvaluationDetails::error(
+                    flag_key,
+                    default_value,
+                    &EvaluationError {
+                        code: EvaluationErrorCode::TypeMismatch,
+                        message: Some(
+                            "Unable to convert default value to struct value".to_string(),
+                        ),
+                    },
+                );
+            }
+        };
 
         let result = self
             .evaluate(
@@ -295,6 +311,22 @@ impl Client {
                 call_resolve_struct_value,
             )
             .await;
+
+        if result.error_code.is_some() {
+            // INFO: The evaluation already failed; the encoded value in `result` is the
+            // default as passed to the provider, which may not round-trip to `T`. Return
+            // the caller's typed default with the original error information instead of
+            // decoding it.
+            return EvaluationDetails {
+                flag_key: result.flag_key,
+                value: default_value,
+                reason: result.reason,
+                variant: result.variant,
+                flag_metadata: result.flag_metadata,
+                error_code: result.error_code,
+                error_message: result.error_message,
+            };
+        }
 
         if let Ok(value) = T::try_from(result.value) {
             EvaluationDetails {
@@ -308,8 +340,8 @@ impl Client {
             }
         } else {
             // INFO: The resolved value could not be cast to the required type, so fall back
-            // to the supplied default. If the evaluation already failed, keep its error code
-            // and message instead of reporting a type mismatch.
+            // to the supplied default. The provider did return resolution details, so its
+            // flag metadata is kept (spec 1.4.14).
             let mut details = EvaluationDetails::error(
                 result.flag_key,
                 default_value,
@@ -318,10 +350,7 @@ impl Client {
                     message: Some("Unable to cast value to required type".to_string()),
                 },
             );
-            if result.error_code.is_some() {
-                details.error_code = result.error_code;
-                details.error_message = result.error_message;
-            }
+            details.flag_metadata = result.flag_metadata;
             details
         }
     }
@@ -469,8 +498,11 @@ impl Client {
                 {
                     self.error_hooks(after_hooks(), &mut hook_context, &error, hints)
                         .await;
-                    let evaluation_details =
+                    // INFO: The provider did return resolution details, so its flag
+                    // metadata is kept in the error details (spec 1.4.14).
+                    let mut evaluation_details =
                         EvaluationDetails::error(flag_key, default_value, &error);
+                    evaluation_details.flag_metadata = details.flag_metadata;
                     self.finally_hooks(
                         after_hooks(),
                         &mut hook_context,
@@ -1222,6 +1254,251 @@ mod tests {
         assert_eq!(
             details.error_message,
             Some("Unable to cast value to required type".to_string())
+        );
+    }
+
+    /// A struct value whose typed default cannot be encoded as a `StructValue`.
+    #[derive(Clone, PartialEq, Debug)]
+    struct Unencodable {
+        id: i64,
+    }
+
+    impl TryFrom<Unencodable> for StructValue {
+        type Error = String;
+
+        fn try_from(_value: Unencodable) -> Result<Self, Self::Error> {
+            Err("Unencodable cannot be converted to a struct value".to_string())
+        }
+    }
+
+    impl TryFrom<StructValue> for Unencodable {
+        type Error = String;
+
+        fn try_from(value: StructValue) -> Result<Self, Self::Error> {
+            Ok(Unencodable {
+                id: value
+                    .fields
+                    .get("id")
+                    .ok_or("id not provided")?
+                    .as_i64()
+                    .ok_or("id is not a valid number")?,
+            })
+        }
+    }
+
+    /// A struct value that encodes both fields but decodes only `id`: a round-trip through
+    /// `StructValue` drops `name`, so the decoded value differs from the original default.
+    #[derive(Clone, PartialEq, Debug)]
+    struct Lossy {
+        id: i64,
+        name: String,
+    }
+
+    impl TryFrom<Lossy> for StructValue {
+        type Error = String;
+
+        fn try_from(value: Lossy) -> Result<Self, Self::Error> {
+            Ok(StructValue::default()
+                .with_field("id", value.id)
+                .with_field("name", value.name))
+        }
+    }
+
+    impl TryFrom<StructValue> for Lossy {
+        type Error = String;
+
+        fn try_from(value: StructValue) -> Result<Self, Self::Error> {
+            Ok(Lossy {
+                id: value
+                    .fields
+                    .get("id")
+                    .and_then(Value::as_i64)
+                    .unwrap_or_default(),
+                // Decoding drops the name on purpose: this fixture does not round-trip.
+                name: String::new(),
+            })
+        }
+    }
+
+    /// A hook whose `after` stage always fails.
+    struct FailingAfterHook;
+
+    #[async_trait::async_trait]
+    impl Hook for FailingAfterHook {
+        async fn before<'a>(
+            &self,
+            _context: &HookContext<'a>,
+            _hints: Option<&'a HookHints>,
+        ) -> Result<Option<EvaluationContext>, EvaluationError> {
+            Ok(None)
+        }
+
+        async fn after<'a>(
+            &self,
+            _context: &HookContext<'a>,
+            _details: &EvaluationDetails<Value>,
+            _hints: Option<&'a HookHints>,
+        ) -> Result<(), EvaluationError> {
+            Err(EvaluationError {
+                code: EvaluationErrorCode::General("after hook failed".to_string()),
+                message: Some("after hook failed".to_string()),
+            })
+        }
+
+        async fn error<'a>(
+            &self,
+            _context: &HookContext<'a>,
+            _error: &EvaluationError,
+            _hints: Option<&'a HookHints>,
+        ) {
+        }
+
+        async fn finally<'a>(
+            &self,
+            _context: &HookContext<'a>,
+            _evaluation_details: &EvaluationDetails<Value>,
+            _hints: Option<&'a HookHints>,
+        ) {
+        }
+    }
+
+    #[tokio::test]
+    async fn unencodable_struct_default_surfaces_error_without_calling_provider() {
+        // The typed default cannot be converted to a `StructValue`, so the provider and
+        // the hooks must never receive a substitute value for it. The caller keeps its
+        // typed default, with an error explaining the failure.
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider.expect_resolve_struct_value().times(0);
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let client = create_client(provider)
+            .await
+            .with_hook(DefaultRecordingHook {
+                seen: Arc::clone(&seen),
+            });
+
+        let default = Unencodable { id: 7 };
+        let details = client
+            .get_struct_details::<Unencodable>("key", default.clone(), None, None)
+            .await;
+        assert_eq!(details.value, default);
+        assert_eq!(details.reason, Some(EvaluationReason::Error));
+        assert_eq!(details.error_code, Some(EvaluationErrorCode::TypeMismatch));
+        assert_eq!(
+            details.error_message,
+            Some("Unable to convert default value to struct value".to_string())
+        );
+
+        // No hook ever observed a default value for this evaluation.
+        assert!(seen.lock().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_struct_evaluation_returns_typed_default() {
+        // The provider fails, so the encoded value in the result is the default as passed
+        // to the provider. `Lossy` does not round-trip through `StructValue`, so decoding
+        // it would return a value that differs from the supplied default. The failed
+        // evaluation must hold the caller's typed default instead.
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider
+            .expect_resolve_struct_value()
+            .return_const(Err(EvaluationError {
+                code: EvaluationErrorCode::FlagNotFound,
+                message: Some("flag not found".to_string()),
+            }));
+
+        let client = create_client(provider).await;
+
+        let default = Lossy {
+            id: 7,
+            name: "Fallback".to_string(),
+        };
+        let details = client
+            .get_struct_details::<Lossy>("key", default.clone(), None, None)
+            .await;
+        assert_eq!(details.value, default);
+        assert_eq!(details.reason, Some(EvaluationReason::Error));
+        assert_eq!(details.error_code, Some(EvaluationErrorCode::FlagNotFound));
+        assert_eq!(details.error_message, Some("flag not found".to_string()));
+    }
+
+    #[tokio::test]
+    async fn after_hook_failure_keeps_provider_metadata() {
+        // The provider returned flag metadata, then an after hook failed. Requirement
+        // 1.4.14 requires the supplied metadata in the evaluation details, so the error
+        // details must keep it instead of dropping it.
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider
+            .expect_resolve_bool_value()
+            .return_const(Ok(ResolutionDetails::builder()
+                .value(true)
+                .flag_metadata(FlagMetadata::default().with_value("Type", "Bool"))
+                .build()));
+
+        let client = create_client(provider).await.with_hook(FailingAfterHook);
+
+        let result = client.get_bool_details("key", false, None, None).await;
+        assert!(!result.value);
+        assert_eq!(result.reason, Some(EvaluationReason::Error));
+        assert_eq!(
+            result.error_code,
+            Some(EvaluationErrorCode::General(
+                "after hook failed".to_string()
+            ))
+        );
+        assert_eq!(
+            *result.flag_metadata.values.get("Type").unwrap(),
+            "Bool".into()
+        );
+    }
+
+    #[tokio::test]
+    async fn struct_decode_failure_keeps_provider_metadata() {
+        // The provider returned a struct that cannot be cast to the required type, plus
+        // flag metadata. The type-mismatch error details must keep the metadata (1.4.14).
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider
+            .expect_resolve_struct_value()
+            .return_const(Ok(ResolutionDetails::builder()
+                .value(StructValue::default().with_field("unexpected", true))
+                .flag_metadata(FlagMetadata::default().with_value("Type", "Student"))
+                .build()));
+
+        let client = create_client(provider).await;
+
+        let default_student = Student {
+            id: 7,
+            name: "Fallback".to_string(),
+        };
+        let details = client
+            .get_struct_details::<Student>("key", default_student.clone(), None, None)
+            .await;
+        assert_eq!(details.value, default_student);
+        assert_eq!(details.reason, Some(EvaluationReason::Error));
+        assert_eq!(details.error_code, Some(EvaluationErrorCode::TypeMismatch));
+        assert_eq!(
+            *details.flag_metadata.values.get("Type").unwrap(),
+            "Student".into()
         );
     }
 
