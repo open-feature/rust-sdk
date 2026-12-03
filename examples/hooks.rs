@@ -25,6 +25,7 @@ impl FeatureProvider for DummyProvider {
     async fn resolve_bool_value(
         &self,
         _flag_key: &str,
+        _default_value: bool,
         _evaluation_context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<bool>> {
         Ok(ResolutionDetails::new(true))
@@ -33,6 +34,7 @@ impl FeatureProvider for DummyProvider {
     async fn resolve_int_value(
         &self,
         _flag_key: &str,
+        _default_value: i64,
         _evaluation_context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<i64>> {
         unimplemented!()
@@ -41,6 +43,7 @@ impl FeatureProvider for DummyProvider {
     async fn resolve_float_value(
         &self,
         _flag_key: &str,
+        _default_value: f64,
         _evaluation_context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<f64>> {
         unimplemented!()
@@ -49,6 +52,7 @@ impl FeatureProvider for DummyProvider {
     async fn resolve_string_value(
         &self,
         _flag_key: &str,
+        _default_value: String,
         _evaluation_context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<String>> {
         unimplemented!()
@@ -57,6 +61,7 @@ impl FeatureProvider for DummyProvider {
     async fn resolve_struct_value(
         &self,
         _flag_key: &str,
+        _default_value: StructValue,
         _evaluation_context: &EvaluationContext,
     ) -> Result<ResolutionDetails<StructValue>, EvaluationError> {
         unimplemented!()
@@ -147,9 +152,8 @@ async fn main() {
 
     let eval = EvaluationOptions::default().with_hook(DummyLoggingHook("eval".to_string()));
     let feature = client
-        .get_bool_details("my_feature", None, Some(&eval))
-        .await
-        .unwrap();
+        .get_bool_details("my_feature", false, None, Some(&eval))
+        .await;
 
     println!("Feature value: {}", feature.value);
 }
