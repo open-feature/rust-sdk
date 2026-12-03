@@ -56,37 +56,57 @@ pub trait FeatureProvider: Send + Sync + 'static {
     }
 
     /// Resolve given `flag_key` as a bool value.
+    ///
+    /// The `default_value` is the value supplied by the application author for this evaluation.
+    /// A provider that cannot resolve the flag SHOULD return it (with reason `DEFAULT`).
     async fn resolve_bool_value(
         &self,
         flag_key: &str,
+        default_value: bool,
         evaluation_context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<bool>>;
 
     /// Resolve given `flag_key` as an i64 value.
+    ///
+    /// The `default_value` is the value supplied by the application author for this evaluation.
+    /// A provider that cannot resolve the flag SHOULD return it (with reason `DEFAULT`).
     async fn resolve_int_value(
         &self,
         flag_key: &str,
+        default_value: i64,
         evaluation_context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<i64>>;
 
     /// Resolve given `flag_key` as a f64 value.
+    ///
+    /// The `default_value` is the value supplied by the application author for this evaluation.
+    /// A provider that cannot resolve the flag SHOULD return it (with reason `DEFAULT`).
     async fn resolve_float_value(
         &self,
         flag_key: &str,
+        default_value: f64,
         evaluation_context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<f64>>;
 
     /// Resolve given `flag_key` as a string value.
+    ///
+    /// The `default_value` is the value supplied by the application author for this evaluation.
+    /// A provider that cannot resolve the flag SHOULD return it (with reason `DEFAULT`).
     async fn resolve_string_value(
         &self,
         flag_key: &str,
+        default_value: String,
         evaluation_context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<String>>;
 
     /// Resolve given `flag_key` as a struct value.
+    ///
+    /// The `default_value` is the value supplied by the application author for this evaluation.
+    /// A provider that cannot resolve the flag SHOULD return it (with reason `DEFAULT`).
     async fn resolve_struct_value(
         &self,
         flag_key: &str,
+        default_value: StructValue,
         evaluation_context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<StructValue>>;
 }

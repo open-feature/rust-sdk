@@ -39,6 +39,7 @@ impl FeatureProvider for NoOpProvider {
     async fn resolve_bool_value(
         &self,
         _flag_key: &str,
+        _default_value: bool,
         _evaluation_context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<bool>> {
         just_error()
@@ -47,6 +48,7 @@ impl FeatureProvider for NoOpProvider {
     async fn resolve_int_value(
         &self,
         _flag_key: &str,
+        _default_value: i64,
         _evaluation_context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<i64>> {
         just_error()
@@ -55,6 +57,7 @@ impl FeatureProvider for NoOpProvider {
     async fn resolve_float_value(
         &self,
         _flag_key: &str,
+        _default_value: f64,
         _evaluation_context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<f64>> {
         just_error()
@@ -63,6 +66,7 @@ impl FeatureProvider for NoOpProvider {
     async fn resolve_string_value(
         &self,
         _flag_key: &str,
+        _default_value: String,
         _evaluation_context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<String>> {
         just_error()
@@ -71,6 +75,7 @@ impl FeatureProvider for NoOpProvider {
     async fn resolve_struct_value(
         &self,
         _flag_key: &str,
+        _default_value: StructValue,
         _evaluation_context: &EvaluationContext,
     ) -> Result<ResolutionDetails<StructValue>, EvaluationError> {
         just_error()
@@ -143,11 +148,23 @@ mod tests {
         let provider = NoOpProvider::default();
         let context = EvaluationContext::default();
 
-        assert!(provider.resolve_bool_value("", &context).await.is_err());
-        assert!(provider.resolve_int_value("", &context).await.is_err());
-        assert!(provider.resolve_float_value("", &context).await.is_err());
-        assert!(provider.resolve_string_value("", &context).await.is_err());
-        assert!(provider.resolve_struct_value("", &context).await.is_err());
+        assert!(provider
+            .resolve_bool_value("", false, &context)
+            .await
+            .is_err());
+        assert!(provider.resolve_int_value("", 0, &context).await.is_err());
+        assert!(provider
+            .resolve_float_value("", 0.0, &context)
+            .await
+            .is_err());
+        assert!(provider
+            .resolve_string_value("", String::new(), &context)
+            .await
+            .is_err());
+        assert!(provider
+            .resolve_struct_value("", StructValue::default(), &context)
+            .await
+            .is_err());
     }
 
     #[spec(
