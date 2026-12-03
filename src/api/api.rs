@@ -164,7 +164,7 @@ mod tests {
         let mut api = OpenFeature::default();
         let client = api.create_client();
 
-        assert!(client.get_int_value("some-key", None, None).await.is_err());
+        assert_eq!(client.get_int_value("some-key", 42, None, None).await, 42);
 
         // Set the new provider and ensure the value comes from it.
         let mut provider = MockFeatureProvider::new();
@@ -179,10 +179,7 @@ mod tests {
 
         api.set_provider(provider).await;
 
-        assert_eq!(
-            client.get_int_value("some-key", None, None).await.unwrap(),
-            200
-        );
+        assert_eq!(client.get_int_value("some-key", 0, None, None).await, 200);
     }
 
     #[spec(
@@ -215,7 +212,7 @@ mod tests {
 
         // Ensure the No-op provider is used.
         let client = api.create_named_client("test");
-        assert!(client.get_int_value("", None, None).await.is_err());
+        assert_eq!(client.get_int_value("", 42, None, None).await, 42);
 
         // Bind provider to the same name.
         let mut provider = MockFeatureProvider::new();
@@ -230,11 +227,11 @@ mod tests {
         api.set_named_provider("test", provider).await;
 
         // Ensure the new provider is used for existing clients.
-        assert_eq!(client.get_int_value("", None, None).await, Ok(30));
+        assert_eq!(client.get_int_value("", 0, None, None).await, 30);
 
         // Create a new client and ensure new provider is used.
         let new_client = api.create_named_client("test");
-        assert_eq!(new_client.get_int_value("", None, None).await, Ok(30));
+        assert_eq!(new_client.get_int_value("", 0, None, None).await, 30);
     }
 
     #[spec(
@@ -289,13 +286,13 @@ mod tests {
         api.set_named_provider("test", named_provider).await;
 
         let client = api.create_client();
-        assert_eq!(client.get_int_value("key", None, None).await.unwrap(), 100);
+        assert_eq!(client.get_int_value("key", 0, None, None).await, 100);
 
         let client = api.create_named_client("test");
-        assert_eq!(client.get_int_value("key", None, None).await.unwrap(), 200);
+        assert_eq!(client.get_int_value("key", 0, None, None).await, 200);
 
         let client = api.create_named_client("another");
-        assert_eq!(client.get_int_value("test", None, None).await.unwrap(), 100);
+        assert_eq!(client.get_int_value("test", 0, None, None).await, 100);
     }
 
     #[spec(
@@ -352,6 +349,7 @@ mod tests {
             .expect_resolve_int_value()
             .with(
                 predicate::eq("flag"),
+                predicate::eq(0_i64),
                 predicate::eq(
                     EvaluationContext::default()
                         .with_targeting_key("global_targeting_key")
@@ -364,6 +362,7 @@ mod tests {
             .expect_resolve_int_value()
             .with(
                 predicate::eq("flag"),
+                predicate::eq(0_i64),
                 predicate::eq(
                     EvaluationContext::default()
                         .with_targeting_key("client_targeting_key")
@@ -376,6 +375,7 @@ mod tests {
             .expect_resolve_int_value()
             .with(
                 predicate::eq("flag"),
+                predicate::eq(0_i64),
                 predicate::eq(
                     EvaluationContext::default()
                         .with_targeting_key("invocation_targeting_key")
@@ -397,7 +397,7 @@ mod tests {
 
         let mut client = api.create_client();
 
-        assert_eq!(client.get_int_value("flag", None, None).await.unwrap(), 100);
+        assert_eq!(client.get_int_value("flag", 0, None, None).await, 100);
 
         // Set client evaluation context and ensure its values overwrite the global ones.
         let client_evaluation_context = EvaluationContext::default()
@@ -406,7 +406,7 @@ mod tests {
 
         client.set_evaluation_context(client_evaluation_context);
 
-        assert_eq!(client.get_int_value("flag", None, None).await.unwrap(), 200);
+        assert_eq!(client.get_int_value("flag", 0, None, None).await, 200);
 
         // Use invocation level evaluation context and ensure its values are used.
         let invocation_evaluation_context = EvaluationContext::default()
@@ -415,9 +415,8 @@ mod tests {
 
         assert_eq!(
             client
-                .get_int_value("flag", Some(&invocation_evaluation_context), None)
-                .await
-                .unwrap(),
+                .get_int_value("flag", 0, Some(&invocation_evaluation_context), None)
+                .await,
             300
         );
     }
@@ -470,17 +469,16 @@ mod tests {
                 EvaluationContextFieldValue::new_struct(MyStruct::default()),
             );
 
-        // This function returns a `Result`.
-        // You can process it with functions provided by std.
+        // This function returns the flag value directly. If the evaluation fails, the
+        // supplied default value is returned instead.
         let is_feature_enabled = client
-            .get_bool_value("SomeFlagEnabled", Some(&evaluation_context), None)
-            .await
-            .unwrap_or(false);
+            .get_bool_value("SomeFlagEnabled", true, Some(&evaluation_context), None)
+            .await;
 
         if is_feature_enabled {
             // Let's get evaluation details.
             let _result = client
-                .get_int_details("key", Some(&evaluation_context), None)
+                .get_int_details("key", 0, Some(&evaluation_context), None)
                 .await;
         }
     }
