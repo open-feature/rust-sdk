@@ -16,7 +16,7 @@
        v0.9.0 compliance work and #194 for the default value that every evaluation takes - so the
        badge names no version until it does. -->
   <a href="https://github.com/open-feature/rust-sdk/issues/137">
-    <img alt="Specification" src="https://img.shields.io/static/v1?label=specification&message=partial&color=yellow&style=for-the-badge" />
+    <img alt="Specification: partial" src="https://img.shields.io/static/v1?label=specification&message=partial&color=yellow&style=for-the-badge" />
   </a>
   <!-- x-release-please-start-version -->
   <a href="https://github.com/open-feature/rust-sdk/releases/tag/open-feature-v0.3.0">
