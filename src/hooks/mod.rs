@@ -621,6 +621,68 @@ mod tests {
 
             assert!(result.is_err());
         }
+
+        // error on after hook
+        {
+            let mut mock_hook = MockHook::new();
+
+            let mut api = OpenFeature::default();
+            let mut client = api.create_client();
+            let mut mock_provider = MockFeatureProvider::default();
+
+            let mut seq = mockall::Sequence::new();
+
+            mock_provider.expect_hooks().return_const(vec![]);
+            mock_provider.expect_initialize().return_const(());
+            mock_provider
+                .expect_metadata()
+                .return_const(ProviderMetadata::default());
+
+            mock_hook.expect_before().returning(|_, _| Ok(None));
+
+            mock_provider
+                .expect_resolve_bool_value()
+                .once()
+                .in_sequence(&mut seq)
+                .return_const(Ok(ResolutionDetails::new(true)));
+
+            mock_hook
+                .expect_after()
+                .once()
+                .in_sequence(&mut seq)
+                .returning(|_, _, _| error());
+
+            mock_hook
+                .expect_error()
+                .once()
+                .in_sequence(&mut seq)
+                .return_const(());
+
+            mock_hook
+                .expect_finally()
+                .once()
+                .in_sequence(&mut seq)
+                .withf(|_, details, _| {
+                    assert_eq!(details.flag_key, "flag");
+                    assert_eq!(details.value, Value::Bool(false));
+                    assert_eq!(details.reason, Some(EvaluationReason::Error));
+                    true
+                })
+                .return_const(());
+
+            api.set_provider(mock_provider).await;
+            drop(api);
+
+            // evaluation
+            client = client.with_hook(mock_hook);
+
+            let flag_key = "flag";
+            let eval_ctx = EvaluationContext::default().with_custom_field("is", "a test");
+
+            let result = client.get_bool_value(flag_key, Some(&eval_ctx), None).await;
+
+            assert!(result.is_err());
+        }
     }
 
     #[spec(
