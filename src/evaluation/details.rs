@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fmt::{Display, Formatter};
 
-use crate::EvaluationError;
+use crate::{EvaluationError, EvaluationErrorCode};
 
 use super::Value;
 
@@ -31,17 +31,35 @@ pub struct EvaluationDetails<T> {
     /// The optional flag metadata returned by the configured provider.
     /// If the provider returns nothing, it is set to the default value.
     pub flag_metadata: FlagMetadata,
+
+    /// The error code of the evaluation, if the evaluation failed.
+    ///
+    /// In cases of abnormal execution, this field MUST contain an error code (spec 1.4.8).
+    /// In cases of normal execution, it is `None`.
+    pub error_code: Option<EvaluationErrorCode>,
+
+    /// The error message of the evaluation, if the evaluation failed.
+    ///
+    /// In cases of abnormal execution, this field MAY contain a string with additional details
+    /// about the nature of the error (spec 1.4.13). In cases of normal execution, it is `None`.
+    pub error_message: Option<String>,
 }
 
-impl EvaluationDetails<Value> {
-    /// Creates a new `EvaluationDetails` instance with an error reason.
-    pub fn error_reason(flag_key: impl Into<String>, value: impl Into<Value>) -> Self {
+impl<T> EvaluationDetails<T> {
+    /// Creates a new `EvaluationDetails` instance for a failed evaluation, holding the supplied
+    /// default value.
+    ///
+    /// The reason is [`EvaluationReason::Error`], and the error code and message are taken from
+    /// `error` (spec 1.4.8, 1.4.9, 1.4.10, 1.4.13).
+    pub fn error(flag_key: impl Into<String>, value: T, error: &EvaluationError) -> Self {
         Self {
-            value: value.into(),
+            value,
             flag_key: flag_key.into(),
             reason: Some(EvaluationReason::Error),
             variant: None,
             flag_metadata: FlagMetadata::default(),
+            error_code: Some(error.code.clone()),
+            error_message: error.message.clone(),
         }
     }
 }
@@ -58,6 +76,8 @@ where
             reason: self.reason,
             variant: self.variant,
             flag_metadata: self.flag_metadata,
+            error_code: self.error_code,
+            error_message: self.error_message,
         }
     }
 }
