@@ -74,17 +74,17 @@ async fn example() -> Result<(), Error> {
     // create a client
     let client = api.create_client();
 
-    // get a bool flag value
+    // get a bool flag value; if the evaluation fails, the default (`false`) is returned
     let is_feature_enabled = client
-        .get_bool_value("v2_enabled", None, None)
-        .await
-        .unwrap_or(false);
+        .get_bool_value("v2_enabled", false, None, None)
+        .await;
 
     Ok(())
 }
 ```
 
-Note that the default `NoOpProvider` always returns `Err` for any given input.
+Note that the default `NoOpProvider` never resolves a flag: every evaluation returns the
+supplied default value, and the evaluation details carry the error code `PROVIDER_NOT_READY`.
 
 #### Extended Example
 
@@ -119,17 +119,17 @@ async fn extended_example() {
             EvaluationContextFieldValue::new_struct(MyStruct::default()),
         );
 
-    // This function returns a `Result`.
-    // You can process it with functions provided by std.
+    // Flag evaluation never fails: if the resolution fails, the supplied default value is
+    // returned. The detailed methods return the same value together with the reason, variant,
+    // flag metadata, and — on failure — the error code and message.
     let is_feature_enabled = client
-        .get_bool_value("SomeFlagEnabled", Some(&evaluation_context), None)
-        .await
-        .unwrap_or(false);
+        .get_bool_value("SomeFlagEnabled", false, Some(&evaluation_context), None)
+        .await;
 
     if is_feature_enabled {
         // Let's get evaluation details.
         let _result = client
-            .get_int_details("key", Some(&evaluation_context), None)
+            .get_int_details("key", 0, Some(&evaluation_context), None)
             .await;
     }
 }
@@ -137,9 +137,9 @@ async fn extended_example() {
 
 #### Getting a Struct from a Provider
 
-It is possible to extract a struct from the provider. Internally, this SDK defines a type `StructValue` to store any structure value. The `client.get_struct_value()` functions takes a type parameter `T`. It will try to parse `StructValue` resolved by the provider to `T`, as long as `T` implements trait `TryFrom<StructValue>`.
+It is possible to extract a struct from the provider. Internally, this SDK defines a type `StructValue` to store any structure value. The `client.get_struct_value()` functions takes a type parameter `T` and a default value of type `T`. It will try to parse `StructValue` resolved by the provider to `T`, as long as `T` implements trait `TryFrom<StructValue>` (and `TryInto<StructValue> + Clone`, so the default value can be passed to the provider and the hooks as a `StructValue`).
 
-You can pass in a type that satisfies this trait bound. When the conversion fails, it returns an `Err` with `EvaluationErrorCode::TypeMismatch`.
+You can pass in a type that satisfies these trait bounds. When the conversion fails, the supplied default value is returned, and the evaluation details carry the error code `TypeMismatch`.
 
 ### API Reference
 
@@ -172,8 +172,8 @@ Once you've added a provider as a dependency, it can be registered with OpenFeat
 // Set the default feature provider. Please replace the `NoOpProvider` with the one you want.
 // If you do not do that, [`NoOpProvider`] will be used by default.
 //
-// [`NoOpProvider`] always returns `Err` despite any input. You can use functions like 
-// `unwrap_or()` to specify default values.
+// [`NoOpProvider`] never resolves a flag: every evaluation returns the default value
+// supplied by the caller.
 //
 // If you set a new provider after creating some clients, the existing clients will pick up
 // the new provider you just set.
@@ -206,7 +206,7 @@ client.set_evaluation_context(client_evaluation_context);
 // Pass evaluation context in evaluation functions.
 // This one will overwrite the global evaluation context and 
 // the client level one.
-client.get_int_value("flag", Some(&evaluation_context), None);
+client.get_int_value("flag", 0, Some(&evaluation_context), None);
 ```
 
 ### Hooks
@@ -228,7 +228,7 @@ let client = api.create_client().with_hook(MyHook::default());
 
 // Get a flag value with a hook.
 let eval = EvaluationOptions::default().with_hook(MyHook::default());
-client.get_int_value("key", None, Some(&eval)).await;
+client.get_int_value("key", 0, None, Some(&eval)).await;
 ```
 
 Example of a hook implementation you can find in [examples/hooks.rs](https://github.com/open-feature/rust-sdk/blob/main/examples/hooks.rs).
@@ -354,7 +354,7 @@ api.set_named_provider("named", NoOpProvider::default()).await;
 // This named client will use the feature provider bound to this name.
 let client = api.create_named_client("named");
 
-assert_eq!(client.get_int_value("key", None, None).await.unwrap(), 42);
+assert_eq!(client.get_int_value("key", 42, None, None).await, 42);
 ```
 ### Eventing
 

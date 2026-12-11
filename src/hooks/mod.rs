@@ -311,7 +311,7 @@ mod tests {
             .return_const(ProviderMetadata::default());
         mock_provider
             .expect_resolve_bool_value()
-            .withf(|_, ctx| {
+            .withf(|_, _, ctx| {
                 assert_eq!(
                     ctx,
                     &EvaluationContext::default()
@@ -338,7 +338,7 @@ mod tests {
                     flag_key,
                     flag_type: Type::Bool,
                     evaluation_context: &expected_eval_ctx,
-                    default_value: Some(Value::Bool(false)),
+                    default_value: Some(Value::Bool(true)),
                     provider_metadata: ProviderMetadata::default(),
                     client_metadata: client_metadata.clone(),
                     // Compared by identity, so reuse the instance this hook was given.
@@ -364,7 +364,7 @@ mod tests {
                     flag_key,
                     flag_type: Type::Bool,
                     evaluation_context: &expected_eval_ctx_2,
-                    default_value: Some(Value::Bool(false)),
+                    default_value: Some(Value::Bool(true)),
                     provider_metadata: ProviderMetadata::default(),
                     client_metadata: client_metadata.clone(),
                     // Compared by identity, so reuse the instance this hook was given.
@@ -385,9 +385,11 @@ mod tests {
         // evaluation
         client = client.with_hook(mock_hook_1).with_hook(mock_hook_2);
 
-        let result = client.get_bool_value(flag_key, Some(&eval_ctx), None).await;
+        let result = client
+            .get_bool_value(flag_key, true, Some(&eval_ctx), None)
+            .await;
 
-        assert!(result.is_ok());
+        assert!(result);
     }
 
     #[spec(
@@ -447,7 +449,7 @@ mod tests {
             .return_const(ProviderMetadata::default());
         mock_provider
             .expect_resolve_string_value()
-            .withf(move |_, ctx| {
+            .withf(move |_, _, ctx| {
                 assert_eq!(ctx, &expected_ctx);
                 true
             })
@@ -459,10 +461,10 @@ mod tests {
         client = client.with_hook(mock_hook);
 
         let result = client
-            .get_string_value(flag_key, Some(&eval_ctx), None)
+            .get_string_value(flag_key, "fallback", Some(&eval_ctx), None)
             .await;
 
-        assert!(result.is_ok());
+        assert_eq!(result, "value");
     }
 
     #[spec(
@@ -509,9 +511,11 @@ mod tests {
         let flag_key = "flag";
         let eval_ctx = EvaluationContext::default().with_custom_field("is", "a test");
 
-        let result = client.get_bool_value(flag_key, Some(&eval_ctx), None).await;
+        let result = client
+            .get_bool_value(flag_key, false, Some(&eval_ctx), None)
+            .await;
 
-        assert!(result.is_ok());
+        assert!(result);
     }
 
     #[spec(
@@ -571,9 +575,11 @@ mod tests {
             let flag_key = "flag";
             let eval_ctx = EvaluationContext::default().with_custom_field("is", "a test");
 
-            let result = client.get_bool_value(flag_key, Some(&eval_ctx), None).await;
+            let result = client
+                .get_bool_value(flag_key, false, Some(&eval_ctx), None)
+                .await;
 
-            assert!(result.is_err());
+            assert!(!result);
         }
 
         // error on evaluation
@@ -617,9 +623,11 @@ mod tests {
             let flag_key = "flag";
             let eval_ctx = EvaluationContext::default().with_custom_field("is", "a test");
 
-            let result = client.get_bool_value(flag_key, Some(&eval_ctx), None).await;
+            let result = client
+                .get_bool_value(flag_key, false, Some(&eval_ctx), None)
+                .await;
 
-            assert!(result.is_err());
+            assert!(!result);
         }
     }
 
@@ -683,9 +691,11 @@ mod tests {
         let flag_key = "flag";
         let eval_ctx = EvaluationContext::default().with_custom_field("is", "a test");
 
-        let result = client.get_bool_value(flag_key, Some(&eval_ctx), None).await;
+        let result = client
+            .get_bool_value(flag_key, false, Some(&eval_ctx), None)
+            .await;
 
-        assert!(result.is_ok());
+        assert!(result);
     }
 
     #[spec(
@@ -795,7 +805,9 @@ mod tests {
         client = client.with_hook(mock_client_hook);
 
         let eval = EvaluationOptions::default().with_hook(mock_invocation_hook);
-        let _ = client.get_bool_value("flag", None, Some(&eval)).await;
+        let _ = client
+            .get_bool_value("flag", false, None, Some(&eval))
+            .await;
     }
 
     #[spec(
@@ -855,9 +867,11 @@ mod tests {
         let flag_key = "flag";
         let eval_ctx = EvaluationContext::default().with_custom_field("is", "a test");
 
-        let result = client.get_bool_value(flag_key, Some(&eval_ctx), None).await;
+        let result = client
+            .get_bool_value(flag_key, false, Some(&eval_ctx), None)
+            .await;
 
-        assert!(result.is_err());
+        assert!(!result);
     }
 
     #[spec(
@@ -959,17 +973,47 @@ mod tests {
         client = client.with_hook(mock_client_hook);
 
         let eval = EvaluationOptions::default().with_hook(mock_invocation_hook);
-        let result = client.get_bool_value("flag", None, Some(&eval)).await;
+        let result = client
+            .get_bool_value("flag", false, None, Some(&eval))
+            .await;
 
-        assert!(result.is_err());
+        assert!(!result);
     }
 
     #[spec(
         number = "4.4.7",
         text = "If an error occurs in the before hooks, the default value MUST be returned."
     )]
-    #[test]
-    fn default_value_covered_by_implementing_default_trait() {}
+    #[tokio::test]
+    async fn before_hook_error_returns_default_value() {
+        // If an error occurs in the before hooks, the default value MUST be returned.
+        let mut mock_hook = MockHook::new();
+
+        let mut api = OpenFeature::default();
+        let client = api.create_client();
+        let mut mock_provider = MockFeatureProvider::default();
+
+        mock_provider.expect_hooks().return_const(vec![]);
+        mock_provider.expect_initialize().return_const(());
+        mock_provider.expect_resolve_bool_value().never();
+        mock_provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+
+        api.set_provider(mock_provider).await;
+        drop(api);
+
+        mock_hook.expect_before().returning(|_, _| error());
+        mock_hook.expect_error().return_const(());
+        mock_hook.expect_finally().return_const(());
+
+        let client = client.with_hook(mock_hook);
+
+        // The default is `true`, which a `T::default()` fallback could never produce.
+        let result = client.get_bool_value("flag", true, None, None).await;
+
+        assert!(result);
+    }
 
     fn error<T>() -> Result<T, EvaluationError> {
         Err(EvaluationError {
@@ -1078,8 +1122,8 @@ mod tests {
         api.set_provider(provider_resolving_bool(result)).await;
         drop(api);
 
-        let evaluation = client.get_bool_value("flag", None, None).await;
-        assert_eq!(evaluation.is_ok(), expect_ok);
+        let evaluation = client.get_bool_value("flag", false, None, None).await;
+        assert_eq!(evaluation, expect_ok);
 
         let stages_run = stages.lock().unwrap().clone();
         stages_run
@@ -1092,7 +1136,7 @@ mod tests {
         fn assert_send<T: Send>(_: T) {}
 
         let client = OpenFeature::default().create_client();
-        assert_send(client.get_bool_value("flag", None, None));
+        assert_send(client.get_bool_value("flag", false, None, None));
     }
 
     #[spec(
@@ -1210,7 +1254,7 @@ mod tests {
             api.set_provider(provider_resolving_bool(result)).await;
             drop(api);
 
-            let _ = client.get_bool_value("flag", None, None).await;
+            let _ = client.get_bool_value("flag", false, None, None).await;
 
             // Without this the test would pass vacuously: `violations` is also empty when no hook
             // ran.
@@ -1300,8 +1344,8 @@ mod tests {
         drop(api);
 
         // Two evaluations with the same client (and thus the same hook instance).
-        assert!(client.get_bool_value("flag", None, None).await.is_ok());
-        assert!(client.get_bool_value("flag", None, None).await.is_ok());
+        assert!(client.get_bool_value("flag", false, None, None).await);
+        assert!(client.get_bool_value("flag", false, None, None).await);
 
         assert_eq!(
             evaluations.load(std::sync::atomic::Ordering::SeqCst),
