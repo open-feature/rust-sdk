@@ -129,4 +129,7 @@ pub enum ProviderStatus {
     /// The provider's cached state is no longer valid and may not be up-to-date with the source of
     /// truth.
     STALE,
+
+    /// The provider has entered an irrecoverable error state.
+    Fatal,
 }

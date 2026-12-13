@@ -42,6 +42,9 @@ pub enum EvaluationErrorCode {
     /// The evaluation context does not meet provider requirements.
     InvalidContext,
 
+    /// The provider has entered an irrecoverable error state.
+    ProviderFatal,
+
     /// The error was for a reason not enumerated above.
     General(String),
 }
@@ -55,6 +58,7 @@ impl Display for EvaluationErrorCode {
             Self::TypeMismatch => "TYPE_MISMATCH",
             Self::TargetingKeyMissing => "TARGETING_KEY_MISSING",
             Self::InvalidContext => "INVALID_CONTEXT",
+            Self::ProviderFatal => "PROVIDER_FATAL",
             Self::General(message) => message,
         };
         write!(f, "{code}")
@@ -62,3 +66,16 @@ impl Display for EvaluationErrorCode {
 }
 
 impl StdError for EvaluationErrorCode {}
+
+#[cfg(test)]
+mod tests {
+    use super::EvaluationErrorCode;
+
+    #[test]
+    fn provider_fatal_is_the_provider_fatal_error_code() {
+        assert_eq!(
+            EvaluationErrorCode::ProviderFatal.to_string(),
+            "PROVIDER_FATAL"
+        );
+    }
+}
