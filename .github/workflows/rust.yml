@@ -65,3 +65,14 @@ jobs:
           tool: cargo-msrv
       - name: Check MSRV
         run: cargo msrv verify --output-format json
+
+  ci-gate:
+    name: CI Gate
+    if: always()
+    needs: [test, lint, msrv]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: open-feature/.github/actions/ci-gate@ce08d12fe76df42671d9fe1c4ef973c6f9ca71ec # main
+        with:
+          needs-json: ${{ toJSON(needs) }}
