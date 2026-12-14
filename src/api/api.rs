@@ -1,10 +1,10 @@
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
 
 use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::{
     provider::{FeatureProvider, ProviderError, ProviderMetadata, ProviderStatus},
-    Client, EvaluationContext, Hook, HookWrapper,
+    Client, EvaluationContext, EventDetails, Hook, HookWrapper, ProviderEvent,
 };
 
 use super::{
@@ -112,6 +112,19 @@ impl OpenFeature {
             .map(|provider| provider.get().metadata().clone())
     }
 
+    /// Add a handler for `event`, emitted by any provider.
+    ///
+    /// The handler also runs at once for every registered provider that is already in the state
+    /// `event` leads to, such as READY. Handlers persist across provider changes.
+    pub async fn add_handler<F>(&mut self, event: ProviderEvent, handler: F)
+    where
+        F: Fn(&EventDetails) + Send + Sync + 'static,
+    {
+        self.provider_registry
+            .add_api_handler(event, Arc::new(handler))
+            .await;
+    }
+
     /// Return the status of the default (unnamed) provider.
     pub async fn provider_status(&self) -> ProviderStatus {
         self.provider_registry.get_default().await.status()
@@ -154,8 +167,6 @@ impl OpenFeature {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
     use crate::{
         provider::{MockFeatureProvider, NoOpProvider, ResolutionDetails},
@@ -210,6 +221,7 @@ mod tests {
 
         // Set the new provider and ensure the value comes from it.
         let mut provider = MockFeatureProvider::new();
+        provider.expect_set_event_emitter().return_const(());
         provider.expect_initialize().returning(|_| Ok(()));
         provider.expect_hooks().return_const(vec![]);
         provider
@@ -234,6 +246,7 @@ mod tests {
     #[tokio::test]
     async fn set_provider_invoke_initialize() {
         let mut provider = MockFeatureProvider::new();
+        provider.expect_set_event_emitter().return_const(());
         provider.expect_initialize().returning(|_| Ok(())).once();
 
         let mut api = OpenFeature::default();
@@ -261,6 +274,7 @@ mod tests {
 
         // Bind provider to the same name.
         let mut provider = MockFeatureProvider::new();
+        provider.expect_set_event_emitter().return_const(());
         provider.expect_initialize().returning(|_| Ok(()));
         provider.expect_hooks().return_const(vec![]);
         provider
@@ -308,6 +322,7 @@ mod tests {
         let mut api = OpenFeature::default();
 
         let mut default_provider = MockFeatureProvider::new();
+        default_provider.expect_set_event_emitter().return_const(());
         default_provider.expect_initialize().returning(|_| Ok(()));
         default_provider.expect_hooks().return_const(vec![]);
         default_provider
@@ -318,6 +333,7 @@ mod tests {
             .return_const(Ok(ResolutionDetails::new(100)));
 
         let mut named_provider = MockFeatureProvider::new();
+        named_provider.expect_set_event_emitter().return_const(());
         named_provider.expect_initialize().returning(|_| Ok(()));
         named_provider.expect_hooks().return_const(vec![]);
         named_provider
@@ -357,11 +373,13 @@ mod tests {
         assert_eq!(api.provider_status().await, ProviderStatus::NotReady);
 
         let mut provider = MockFeatureProvider::new();
+        provider.expect_set_event_emitter().return_const(());
         provider.expect_initialize().returning(|_| Ok(()));
         assert_eq!(api.set_provider_and_wait(provider).await, Ok(()));
         assert_eq!(api.provider_status().await, ProviderStatus::Ready);
 
         let mut provider = MockFeatureProvider::new();
+        provider.expect_set_event_emitter().return_const(());
         provider.expect_initialize().returning(|_| Ok(()));
         assert_eq!(
             api.set_named_provider_and_wait("named", provider).await,
@@ -389,6 +407,7 @@ mod tests {
 
         let mut provider = MockFeatureProvider::new();
         let returned = error.clone();
+        provider.expect_set_event_emitter().return_const(());
         provider
             .expect_initialize()
             .returning(move |_| Err(returned.clone()));
@@ -406,6 +425,7 @@ mod tests {
 
         let mut provider = MockFeatureProvider::new();
         let returned = error.clone();
+        provider.expect_set_event_emitter().return_const(());
         provider
             .expect_initialize()
             .returning(move |_| Err(returned.clone()));
@@ -424,6 +444,7 @@ mod tests {
         let mut api = OpenFeature::default();
 
         let mut provider = MockFeatureProvider::new();
+        provider.expect_set_event_emitter().return_const(());
         provider.expect_initialize().returning(|_| {
             Err(ProviderError::builder()
                 .code(EvaluationErrorCode::ProviderNotReady)
@@ -458,6 +479,7 @@ mod tests {
     async fn evaluation_context() {
         // Setup expectations for different evaluation contexts.
         let mut provider = MockFeatureProvider::new();
+        provider.expect_set_event_emitter().return_const(());
         provider.expect_initialize().returning(|_| Ok(()));
         provider.expect_hooks().return_const(vec![]);
         provider

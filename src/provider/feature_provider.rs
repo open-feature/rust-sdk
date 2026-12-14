@@ -1,6 +1,6 @@
 use async_trait::async_trait;
 
-use crate::{EvaluationContext, EvaluationResult, StructValue};
+use crate::{EvaluationContext, EvaluationResult, ProviderEventEmitter, StructValue};
 
 use super::{ProviderError, ResolutionDetails};
 
@@ -41,6 +41,14 @@ pub trait FeatureProvider: Send + Sync + 'static {
     async fn initialize(&mut self, context: &EvaluationContext) -> Result<(), ProviderError> {
         Ok(())
     }
+
+    /// The SDK calls this before `initialize` with the emitter the provider uses to signal events,
+    /// such as `ProviderEvent::ConfigurationChanged` after a configuration update. Providers that
+    /// emit no events can ignore it.
+    ///
+    /// The SDK emits READY or ERROR itself when `initialize` returns.
+    #[allow(unused_variables)]
+    fn set_event_emitter(&mut self, emitter: ProviderEventEmitter) {}
 
     /// The provider MAY define a status field/accessor which indicates the readiness of the
     /// provider, with possible values NOT_READY, READY, or ERROR.

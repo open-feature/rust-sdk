@@ -4,6 +4,9 @@ pub use api::OpenFeature;
 mod client;
 pub use client::{Client, ClientMetadata};
 
+mod events;
+pub use events::{EventDetails, EventHandler, ProviderEvent, ProviderEventEmitter};
+
 mod provider_registry;
 
 mod global_evaluation_context;

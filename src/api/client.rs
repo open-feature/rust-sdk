@@ -3,7 +3,8 @@ use std::{future::Future, pin::Pin, sync::Arc};
 use crate::{
     provider::{FeatureProvider, ResolutionDetails},
     EvaluationContext, EvaluationDetails, EvaluationError, EvaluationErrorCode, EvaluationOptions,
-    EvaluationResult, Hook, HookContext, HookData, HookHints, HookWrapper, StructValue, Value,
+    EvaluationResult, EventDetails, Hook, HookContext, HookData, HookHints, HookWrapper,
+    ProviderEvent, StructValue, Value,
 };
 
 use super::{
@@ -57,6 +58,19 @@ impl Client {
     /// Set evaluation context to the client.
     pub fn set_evaluation_context(&mut self, evaluation_context: EvaluationContext) {
         self.evaluation_context = evaluation_context;
+    }
+
+    /// Add a handler for `event`, emitted by the provider this client uses.
+    ///
+    /// The handler also runs at once if that provider is already in the state `event` leads to,
+    /// such as READY. Handlers persist across provider changes.
+    pub async fn add_handler<F>(&self, event: ProviderEvent, handler: F)
+    where
+        F: Fn(&EventDetails) + Send + Sync + 'static,
+    {
+        self.provider_registry
+            .add_client_handler(&self.metadata.name, event, Arc::new(handler))
+            .await;
     }
 
     /// Evaluate given `flag_key` with corresponding `evaluation_context` and `evaluation_options`
@@ -597,6 +611,7 @@ mod tests {
     async fn get_value() {
         // Test bool.
         let mut provider = MockFeatureProvider::new();
+        provider.expect_set_event_emitter().return_const(());
         provider.expect_initialize().returning(|_| Ok(()));
         provider.expect_hooks().return_const(vec![]);
         provider
@@ -701,6 +716,7 @@ mod tests {
     #[tokio::test]
     async fn get_details() {
         let mut provider = MockFeatureProvider::new();
+        provider.expect_set_event_emitter().return_const(());
         provider.expect_initialize().returning(|_| Ok(()));
         provider.expect_hooks().return_const(vec![]);
         provider
@@ -757,6 +773,7 @@ mod tests {
     #[tokio::test]
     async fn get_details_flag_metadata() {
         let mut provider = MockFeatureProvider::new();
+        provider.expect_set_event_emitter().return_const(());
         provider.expect_initialize().returning(|_| Ok(()));
         provider.expect_hooks().return_const(vec![]);
         provider
@@ -793,6 +810,7 @@ mod tests {
     #[tokio::test]
     async fn with_hook() {
         let mut provider = MockFeatureProvider::new();
+        provider.expect_set_event_emitter().return_const(());
         provider.expect_initialize().returning(|_| Ok(()));
 
         let client = create_client(provider).await;
@@ -805,6 +823,7 @@ mod tests {
     #[tokio::test]
     async fn with_logging_hook() {
         let mut provider = MockFeatureProvider::new();
+        provider.expect_set_event_emitter().return_const(());
         provider.expect_initialize().returning(|_| Ok(()));
 
         let client = create_client(provider).await;
