@@ -53,6 +53,36 @@ jobs:
       - name: Check code quality
         run: cargo clippy -- -D warnings
 
+  # The SDK does not pass the whole OpenFeature Gherkin suite yet, so this job reports results
+  # without failing the build. Remove `continue-on-error` once every scenario passes.
+  conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+
+      - name: Run Gherkin conformance suite
+        continue-on-error: true
+        shell: bash
+        run: |
+          set +e
+          cargo test --features serde_json --test conformance 2>&1 | tee conformance.log
+          status=${PIPESTATUS[0]}
+          {
+            echo '### OpenFeature Gherkin conformance'
+            echo '```'
+            sed -n '/^\[Summary\]/,/ steps (/p' conformance.log
+            echo '```'
+            echo '#### Failed steps'
+            echo '```'
+            grep '✘' conformance.log | sed 's/^ *✘ *//' | sort | uniq -c | sort -rn
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
   msrv:
     runs-on: ubuntu-latest
     steps:
