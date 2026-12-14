@@ -85,10 +85,64 @@ impl Deref for HookWrapper {
 //  HookHints
 // ============================================================
 
-#[allow(missing_docs)]
+/// Arbitrary values the application passes to the hooks of one flag evaluation, through
+/// [`EvaluationOptions`](crate::EvaluationOptions).
+///
+/// Hooks receive the hints by shared reference, so they cannot change them.
+///
+/// ```
+/// use open_feature::{EvaluationOptions, HookHints};
+///
+/// let hints = HookHints::default()
+///     .with_hint("request_id", "abc-123")
+///     .with_hint("sampled", true);
+/// let options = EvaluationOptions::new(Vec::new(), hints);
+///
+/// assert_eq!(options.hints.get("sampled"), Some(&true.into()));
+/// ```
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct HookHints {
     hints: HashMap<String, Value>,
+}
+
+impl HookHints {
+    /// Create hook hints from a map of values.
+    pub fn new(hints: HashMap<String, Value>) -> Self {
+        Self { hints }
+    }
+
+    /// Return the hints with `value` set for `key`, replacing any previous value.
+    #[must_use]
+    pub fn with_hint(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
+        self.hints.insert(key.into(), value.into());
+        self
+    }
+
+    /// Return the value of the hint named `key`, if any.
+    pub fn get(&self, key: &str) -> Option<&Value> {
+        self.hints.get(key)
+    }
+
+    /// Iterate over the hints, in no particular order.
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
+        self.hints.iter()
+    }
+
+    /// Return the number of hints.
+    pub fn len(&self) -> usize {
+        self.hints.len()
+    }
+
+    /// Return true if there are no hints.
+    pub fn is_empty(&self) -> bool {
+        self.hints.is_empty()
+    }
+}
+
+impl From<HashMap<String, Value>> for HookHints {
+    fn from(hints: HashMap<String, Value>) -> Self {
+        Self::new(hints)
+    }
 }
 
 // ============================================================
@@ -259,6 +313,69 @@ mod tests {
         assert_eq!(
             hints.hints.get("key6"),
             Some(&Value::Struct(StructValue::default()))
+        );
+    }
+
+    #[test]
+    fn hook_hints_public_constructors() {
+        let hints = HookHints::default()
+            .with_hint("bool", true)
+            .with_hint("string", "value")
+            .with_hint("int", 42)
+            .with_hint("struct", StructValue::default())
+            .with_hint("int", 43);
+
+        assert_eq!(hints.len(), 4);
+        assert!(!hints.is_empty());
+        assert_eq!(hints.get("int"), Some(&Value::Int(43)));
+        assert_eq!(
+            hints.get("string"),
+            Some(&Value::String("value".to_string()))
+        );
+        assert_eq!(hints.get("missing"), None);
+
+        let mut keys: Vec<&String> = hints.iter().map(|(key, _)| key).collect();
+        keys.sort();
+        assert_eq!(keys, vec!["bool", "int", "string", "struct"]);
+
+        let from_map = HookHints::from(HashMap::from([("bool".to_string(), Value::Bool(true))]));
+        assert_eq!(
+            from_map,
+            HookHints::new(HashMap::from([("bool".to_string(), true.into())]))
+        );
+        assert!(HookHints::default().is_empty());
+    }
+
+    #[tokio::test]
+    async fn hook_receives_hints_from_evaluation_options() {
+        let mut provider = MockFeatureProvider::default();
+        provider.expect_hooks().return_const(vec![]);
+        provider.expect_initialize().return_const(());
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider
+            .expect_resolve_bool_value()
+            .return_const(Ok(ResolutionDetails::new(true)));
+
+        let mut api = OpenFeature::default();
+        api.set_provider(provider).await;
+        let client = api.create_client();
+
+        let expected = HookHints::default().with_hint("request_id", "abc-123");
+        let mut hook = MockHook::new();
+        let before = expected.clone();
+        hook.expect_before()
+            .withf(move |_, hints| *hints == Some(&before))
+            .once()
+            .returning(|_, _| Ok(None));
+        hook.expect_after().returning(|_, _, _| Ok(()));
+        hook.expect_finally().return_const(());
+
+        let options = EvaluationOptions::new(Vec::new(), expected).with_hook(hook);
+        assert_eq!(
+            client.get_bool_value("flag", None, Some(&options)).await,
+            Ok(true)
         );
     }
 
