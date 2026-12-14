@@ -612,6 +612,7 @@ mod tests {
         // Test bool.
         let mut provider = MockFeatureProvider::new();
         provider.expect_set_event_emitter().return_const(());
+        provider.expect_emits_lifecycle_events().return_const(false);
         provider.expect_initialize().returning(|_| Ok(()));
         provider.expect_hooks().return_const(vec![]);
         provider
@@ -717,6 +718,7 @@ mod tests {
     async fn get_details() {
         let mut provider = MockFeatureProvider::new();
         provider.expect_set_event_emitter().return_const(());
+        provider.expect_emits_lifecycle_events().return_const(false);
         provider.expect_initialize().returning(|_| Ok(()));
         provider.expect_hooks().return_const(vec![]);
         provider
@@ -774,6 +776,7 @@ mod tests {
     async fn get_details_flag_metadata() {
         let mut provider = MockFeatureProvider::new();
         provider.expect_set_event_emitter().return_const(());
+        provider.expect_emits_lifecycle_events().return_const(false);
         provider.expect_initialize().returning(|_| Ok(()));
         provider.expect_hooks().return_const(vec![]);
         provider
@@ -811,6 +814,7 @@ mod tests {
     async fn with_hook() {
         let mut provider = MockFeatureProvider::new();
         provider.expect_set_event_emitter().return_const(());
+        provider.expect_emits_lifecycle_events().return_const(false);
         provider.expect_initialize().returning(|_| Ok(()));
 
         let client = create_client(provider).await;
@@ -824,6 +828,7 @@ mod tests {
     async fn with_logging_hook() {
         let mut provider = MockFeatureProvider::new();
         provider.expect_set_event_emitter().return_const(());
+        provider.expect_emits_lifecycle_events().return_const(false);
         provider.expect_initialize().returning(|_| Ok(()));
 
         let client = create_client(provider).await;

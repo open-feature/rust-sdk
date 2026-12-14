@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::{Arc, RwLock as StdRwLock};
+use std::sync::{Arc, Mutex as StdMutex, RwLock as StdRwLock};
 
 use tokio::sync::RwLock;
 
@@ -159,20 +159,25 @@ pub(crate) fn status_matches(event: ProviderEvent, status: ProviderStatus) -> bo
 //  ProviderEventEmitter
 // ============================================================
 
+/// Events emitted before the provider is registered; `None` once it is.
+type PendingEvents = Arc<StdMutex<Option<Vec<(ProviderEvent, EventDetails)>>>>;
+
 /// Lets a provider emit events. The SDK hands it to the provider through
 /// [`FeatureProvider::set_event_emitter`](crate::provider::FeatureProvider::set_event_emitter)
 /// before calling `initialize`.
 ///
 /// Emitting an event first updates the provider status, then runs the API handlers and the
-/// handlers of the clients bound to the provider. Events emitted before `initialize` returns, or
-/// after the provider has been replaced, run no handlers: the SDK emits READY or ERROR itself from
-/// the result of `initialize`.
+/// handlers of the clients bound to the provider. Events emitted while `initialize` runs update
+/// the status at once and reach the handlers once the provider is registered, before
+/// `set_provider_and_wait` returns. Events emitted after the provider has been replaced run no
+/// handlers.
 #[derive(Clone)]
 pub struct ProviderEventEmitter {
     id: u64,
     status: Arc<StdRwLock<ProviderStatus>>,
     providers: Arc<RwLock<HashMap<String, FeatureProviderWrapper>>>,
     handlers: EventHandlers,
+    pending: PendingEvents,
 }
 
 impl ProviderEventEmitter {
@@ -187,15 +192,43 @@ impl ProviderEventEmitter {
             status,
             providers,
             handlers,
+            pending: Arc::new(StdMutex::new(Some(Vec::new()))),
         }
     }
 
     /// Emit `event` with `details`. The SDK fills in `details.provider_name`.
-    pub async fn emit(&self, event: ProviderEvent, mut details: EventDetails) {
+    pub async fn emit(&self, event: ProviderEvent, details: EventDetails) {
+        self.update_status(event);
+
+        let queued = match self.pending.lock().unwrap().as_mut() {
+            Some(pending) => {
+                pending.push((event, details.clone()));
+                true
+            }
+            None => false,
+        };
+        if !queued {
+            self.run_handlers(event, details).await;
+        }
+    }
+
+    /// Run the handlers of the events emitted while the provider was initializing, now that it is
+    /// registered. Later events run their handlers directly.
+    pub(crate) async fn registered(&self) {
+        let pending = self.pending.lock().unwrap().take().unwrap_or_default();
+        for (event, details) in pending {
+            self.update_status(event);
+            self.run_handlers(event, details).await;
+        }
+    }
+
+    fn update_status(&self, event: ProviderEvent) {
         if let Some(status) = event.status() {
             *self.status.write().unwrap() = status;
         }
+    }
 
+    async fn run_handlers(&self, event: ProviderEvent, mut details: EventDetails) {
         let handlers = {
             let providers = self.providers.read().await;
             let domains: Vec<&String> = providers
@@ -205,7 +238,7 @@ impl ProviderEventEmitter {
                 .collect();
 
             let Some((_, provider)) = providers.iter().find(|(_, p)| p.id() == self.id) else {
-                // The provider is not registered (yet or anymore).
+                // The provider has been replaced.
                 return;
             };
 
@@ -260,6 +293,7 @@ mod tests {
         provider
             .expect_set_event_emitter()
             .returning(move |emitter| *slot.lock().unwrap() = Some(emitter));
+        provider.expect_emits_lifecycle_events().return_const(false);
         provider.expect_initialize().returning(|_| Ok(()));
         provider
             .expect_metadata()
@@ -318,6 +352,7 @@ mod tests {
 
         let mut provider = MockFeatureProvider::new();
         provider.expect_set_event_emitter().return_const(());
+        provider.expect_emits_lifecycle_events().return_const(false);
         provider.expect_initialize().returning(|_| {
             Err(ProviderError::builder()
                 .code(EvaluationErrorCode::ProviderNotReady)
@@ -521,5 +556,173 @@ mod tests {
             .emit(ProviderEvent::Ready, EventDetails::default())
             .await;
         assert_eq!(received.lock().unwrap().len(), 2);
+    }
+
+    /// A provider whose `initialize` emits its own lifecycle event before returning.
+    struct SelfReportingProvider {
+        metadata: ProviderMetadata,
+        emitter: Option<ProviderEventEmitter>,
+        emits_lifecycle_events: bool,
+        fail: bool,
+    }
+
+    impl SelfReportingProvider {
+        fn new(emits_lifecycle_events: bool, fail: bool) -> Self {
+            Self {
+                metadata: ProviderMetadata::new("self-reporting"),
+                emitter: None,
+                emits_lifecycle_events,
+                fail,
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl crate::provider::FeatureProvider for SelfReportingProvider {
+        fn set_event_emitter(&mut self, emitter: ProviderEventEmitter) {
+            self.emitter = Some(emitter);
+        }
+
+        fn emits_lifecycle_events(&self) -> bool {
+            self.emits_lifecycle_events
+        }
+
+        async fn initialize(
+            &mut self,
+            _context: &crate::EvaluationContext,
+        ) -> Result<(), ProviderError> {
+            let emitter = self.emitter.clone().unwrap();
+            if self.fail {
+                emitter
+                    .emit(
+                        ProviderEvent::Error,
+                        EventDetails::default().with_error_code(EvaluationErrorCode::ParseError),
+                    )
+                    .await;
+                return Err(ProviderError::builder()
+                    .code(EvaluationErrorCode::ParseError)
+                    .build());
+            }
+            emitter
+                .emit(ProviderEvent::Ready, EventDetails::default())
+                .await;
+            Ok(())
+        }
+
+        fn metadata(&self) -> &ProviderMetadata {
+            &self.metadata
+        }
+
+        async fn resolve_bool_value(
+            &self,
+            _flag_key: &str,
+            _evaluation_context: &crate::EvaluationContext,
+        ) -> crate::EvaluationResult<crate::provider::ResolutionDetails<bool>> {
+            unimplemented!()
+        }
+
+        async fn resolve_int_value(
+            &self,
+            _flag_key: &str,
+            _evaluation_context: &crate::EvaluationContext,
+        ) -> crate::EvaluationResult<crate::provider::ResolutionDetails<i64>> {
+            unimplemented!()
+        }
+
+        async fn resolve_float_value(
+            &self,
+            _flag_key: &str,
+            _evaluation_context: &crate::EvaluationContext,
+        ) -> crate::EvaluationResult<crate::provider::ResolutionDetails<f64>> {
+            unimplemented!()
+        }
+
+        async fn resolve_string_value(
+            &self,
+            _flag_key: &str,
+            _evaluation_context: &crate::EvaluationContext,
+        ) -> crate::EvaluationResult<crate::provider::ResolutionDetails<String>> {
+            unimplemented!()
+        }
+
+        async fn resolve_struct_value(
+            &self,
+            _flag_key: &str,
+            _evaluation_context: &crate::EvaluationContext,
+        ) -> crate::EvaluationResult<crate::provider::ResolutionDetails<crate::StructValue>>
+        {
+            unimplemented!()
+        }
+    }
+
+    #[spec(
+        number = "2.8.2",
+        text = "The provider MUST emit PROVIDER_READY before its initialize function terminates normally."
+    )]
+    #[spec(
+        number = "1.1.2.4",
+        text = "The API SHOULD provide functions to set a provider and wait for initialize to terminate and its resulting lifecycle event to be processed."
+    )]
+    #[tokio::test]
+    async fn provider_emitted_ready_runs_handlers_once() {
+        let mut api = OpenFeature::default();
+        let (api_ready, handler) = recorder();
+        api.add_handler(ProviderEvent::Ready, handler).await;
+        let (client_ready, handler) = recorder();
+        api.create_named_client("named")
+            .add_handler(ProviderEvent::Ready, handler)
+            .await;
+
+        api.set_named_provider_and_wait("named", SelfReportingProvider::new(true, false))
+            .await
+            .unwrap();
+
+        // The READY emitted during `initialize` ran the handlers before the call returned, and the
+        // SDK emitted no second READY.
+        assert_eq!(api_ready.lock().unwrap().len(), 1);
+        assert_eq!(
+            client_ready.lock().unwrap()[0].provider_name,
+            "self-reporting"
+        );
+        assert_eq!(
+            api.named_provider_status("named").await,
+            Some(ProviderStatus::Ready)
+        );
+    }
+
+    #[spec(
+        number = "2.8.3",
+        text = "The provider MUST emit PROVIDER_ERROR before its initialize function terminates abnormally."
+    )]
+    #[tokio::test]
+    async fn provider_emitted_error_runs_handlers_once() {
+        let mut api = OpenFeature::default();
+        let (errors, handler) = recorder();
+        api.add_handler(ProviderEvent::Error, handler).await;
+
+        assert!(api
+            .set_provider_and_wait(SelfReportingProvider::new(true, true))
+            .await
+            .is_err());
+
+        assert_eq!(api.provider_status().await, ProviderStatus::Error);
+        let errors = errors.lock().unwrap();
+        assert_eq!(errors.len(), 1);
+        assert_eq!(errors[0].error_code, Some(EvaluationErrorCode::ParseError));
+    }
+
+    #[tokio::test]
+    async fn legacy_provider_events_during_initialize_are_kept() {
+        let mut api = OpenFeature::default();
+        let (ready, handler) = recorder();
+        api.add_handler(ProviderEvent::Ready, handler).await;
+
+        api.set_provider_and_wait(SelfReportingProvider::new(false, false))
+            .await
+            .unwrap();
+
+        // Appendix E: a legacy provider that emits its own READY also gets the SDK's READY.
+        assert_eq!(ready.lock().unwrap().len(), 2);
+        assert_eq!(api.provider_status().await, ProviderStatus::Ready);
     }
 }

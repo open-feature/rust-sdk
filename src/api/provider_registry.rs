@@ -45,7 +45,9 @@ impl ProviderRegistry {
         self.set_named("", provider).await
     }
 
-    /// Initialize `provider`, then bind it to `name` and emit READY or ERROR from the result.
+    /// Initialize `provider`, then bind it to `name` and run the handlers of the events it emitted
+    /// meanwhile. For a provider that does not emit its own lifecycle events, also emit READY or
+    /// ERROR from the result of `initialize`.
     ///
     /// No registry lock is held while `initialize` runs, so the provider currently bound to `name`
     /// keeps serving evaluations until the new one replaces it.
@@ -63,6 +65,7 @@ impl ProviderRegistry {
             self.handlers.clone(),
         );
         provider.set_event_emitter(emitter.clone());
+        let emits_lifecycle_events = provider.emits_lifecycle_events();
 
         let context = self.global_evaluation_context.get().await.clone();
         let result = provider.initialize(&context).await;
@@ -83,7 +86,12 @@ impl ProviderRegistry {
             name.to_string(),
             FeatureProviderWrapper::with_id(wrapper_id, provider, status),
         );
-        emitter.emit(event, details).await;
+        emitter.registered().await;
+
+        // Legacy providers rely on the SDK to emit their lifecycle events (spec Appendix E).
+        if !emits_lifecycle_events {
+            emitter.emit(event, details).await;
+        }
 
         result
     }

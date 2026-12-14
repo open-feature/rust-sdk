@@ -403,6 +403,8 @@ emitter
     .await;
 ```
 
+A provider that emits its own `PROVIDER_READY` before `initialize` returns `Ok`, and `PROVIDER_ERROR` before it returns `Err`, should say so by returning `true` from `FeatureProvider::emits_lifecycle_events`. The SDK then emits no lifecycle events for it. Otherwise the SDK emits `PROVIDER_READY` or `PROVIDER_ERROR` when `initialize` returns. The OpenFeature specification deprecates that behavior.
+
 Event handlers cannot be removed yet.
 
 ### Shutdown

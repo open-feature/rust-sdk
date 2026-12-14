@@ -46,9 +46,20 @@ pub trait FeatureProvider: Send + Sync + 'static {
     /// such as `ProviderEvent::ConfigurationChanged` after a configuration update. Providers that
     /// emit no events can ignore it.
     ///
-    /// The SDK emits READY or ERROR itself when `initialize` returns.
+    /// Unless [`Self::emits_lifecycle_events`] returns true, the SDK emits READY or ERROR itself
+    /// when `initialize` returns.
     #[allow(unused_variables)]
     fn set_event_emitter(&mut self, emitter: ProviderEventEmitter) {}
+
+    /// Return true if the provider emits its own lifecycle events: `ProviderEvent::Ready` before
+    /// `initialize` returns `Ok`, and `ProviderEvent::Error` before it returns `Err`. The SDK then
+    /// derives the provider status only from the provider's events, and emits none itself.
+    ///
+    /// The default, false, keeps the legacy behavior: the SDK emits READY or ERROR after
+    /// `initialize` returns. Spec v0.9.0 deprecates that behavior (spec 2.8, Appendix E).
+    fn emits_lifecycle_events(&self) -> bool {
+        false
+    }
 
     /// The provider MAY define a status field/accessor which indicates the readiness of the
     /// provider, with possible values NOT_READY, READY, or ERROR.
