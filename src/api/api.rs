@@ -104,7 +104,9 @@ impl OpenFeature {
         )
     }
 
-    /// Drops all the registered providers.
+    /// Drops all the registered providers and restores the no-op default provider.
+    ///
+    /// Clients created before the shutdown keep working and resolve flags with the no-op provider.
     pub async fn shutdown(&mut self) {
         self.provider_registry.clear().await;
     }
@@ -328,6 +330,45 @@ mod tests {
         api.set_provider(NoOpProvider::default()).await;
 
         api.shutdown().await;
+    }
+
+    #[spec(
+        number = "1.6.2",
+        text = "The API's shutdown function MUST reset all state of the API, removing all hooks, event handlers, evaluation context, transaction context propagators, and providers."
+    )]
+    #[tokio::test]
+    async fn evaluate_after_shutdown() {
+        let mut api = OpenFeature::default();
+
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider
+            .expect_resolve_int_value()
+            .return_const(Ok(ResolutionDetails::new(100)));
+        api.set_provider(provider).await;
+        api.set_named_provider("named", NoOpProvider::default())
+            .await;
+
+        let client = api.create_client();
+        let named_client = api.create_named_client("named");
+        assert_eq!(client.get_int_value("key", None, None).await, Ok(100));
+
+        api.shutdown().await;
+
+        // Evaluations fall back to the no-op provider instead of panicking.
+        assert!(client.get_int_value("key", None, None).await.is_err());
+        assert!(named_client.get_int_value("key", None, None).await.is_err());
+        assert!(api
+            .create_client()
+            .get_int_value("key", None, None)
+            .await
+            .is_err());
+        assert_eq!(api.provider_metadata().await.name, "No-op Provider");
+        assert!(api.named_provider_metadata("named").await.is_none());
     }
 
     #[spec(

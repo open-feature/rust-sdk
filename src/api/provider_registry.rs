@@ -73,8 +73,15 @@ impl ProviderRegistry {
         self.providers.read().await.get(name).cloned()
     }
 
+    /// Remove every registered provider and restore the no-op default provider, so that
+    /// evaluations after a shutdown keep working.
     pub async fn clear(&self) {
-        self.providers.write().await.clear();
+        let mut providers = self.providers.write().await;
+        providers.clear();
+        providers.insert(
+            String::default(),
+            FeatureProviderWrapper::new(NoOpProvider::default()),
+        );
     }
 }
 
