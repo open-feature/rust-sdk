@@ -6,6 +6,8 @@ use time::OffsetDateTime;
 #[derive(Clone, Debug)]
 #[allow(missing_docs)]
 pub enum EvaluationContextFieldValue {
+    /// An attribute that is present with no value, such as a JSON `null`.
+    Null,
     Bool(bool),
     Int(i64),
     Float(f64),
@@ -25,6 +27,11 @@ impl EvaluationContextFieldValue {
         T: Any + Send + Sync,
     {
         Self::Struct(Arc::new(value))
+    }
+
+    /// Return `true` if this is a null value.
+    pub fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
     }
 
     /// Return `true` if this is a bool value.
@@ -238,6 +245,7 @@ impl<T: Into<EvaluationContextFieldValue>> From<HashMap<String, T>>
 impl PartialEq for EvaluationContextFieldValue {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
+            (EvaluationContextFieldValue::Null, EvaluationContextFieldValue::Null) => true,
             (EvaluationContextFieldValue::Bool(left), EvaluationContextFieldValue::Bool(right)) => {
                 left == right
             }
@@ -390,6 +398,19 @@ mod tests {
             EvaluationContextFieldValue::from(vec![2])
         );
         assert!(!groups.is_map());
+        assert!(!groups.is_null());
         assert_eq!(groups.as_map(), None);
+    }
+
+    #[test]
+    fn null_field() {
+        let context = EvaluationContext::default()
+            .with_custom_field("email", EvaluationContextFieldValue::Null);
+
+        let email = context.custom_fields.get("email").unwrap();
+        assert!(email.is_null());
+        assert_eq!(email, &EvaluationContextFieldValue::Null);
+        assert_eq!(email.as_str(), None);
+        assert_ne!(email, &EvaluationContextFieldValue::from(""));
     }
 }
