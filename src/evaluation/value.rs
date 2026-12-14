@@ -4,6 +4,8 @@ use std::collections::HashMap;
 #[derive(Clone, PartialEq, Debug)]
 #[allow(missing_docs)]
 pub enum Value {
+    /// The absence of a value, such as a JSON `null` inside a structured flag value.
+    Null,
     Bool(bool),
     Int(i64),
     Float(f64),
@@ -17,6 +19,8 @@ pub enum Value {
 #[derive(Clone, PartialEq, Debug)]
 #[allow(missing_docs)]
 pub enum Type {
+    /// The type of [`Value::Null`]. No flag evaluation uses it.
+    Null,
     Bool,
     Int,
     Float,
@@ -34,6 +38,11 @@ pub struct StructValue {
 }
 
 impl Value {
+    /// Return `true` if this is a null value.
+    pub fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
+    }
+
     /// Return `true` if this is a bool value.
     pub fn is_bool(&self) -> bool {
         matches!(self, Self::Bool(_))
@@ -115,6 +124,7 @@ impl Value {
     /// Return the type of the value.
     pub fn get_type(&self) -> Type {
         match self {
+            Self::Null => Type::Null,
             Self::Bool(_) => Type::Bool,
             Self::Int(_) => Type::Int,
             Self::Float(_) => Type::Float,
@@ -229,6 +239,7 @@ impl StructValue {
 impl std::fmt::Display for Type {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Null => write!(f, "null"),
             Self::Bool => write!(f, "bool"),
             Self::Int => write!(f, "int"),
             Self::Float => write!(f, "float"),

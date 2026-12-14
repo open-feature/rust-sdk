@@ -16,20 +16,26 @@ impl TryFrom<&serde_json::Value> for Value {
     }
 }
 
+/// Convert a JSON value. Every JSON value converts: `null` becomes [`Value::Null`], and a number
+/// that does not fit in an `i64`, such as a large `u64`, becomes the nearest [`Value::Float`].
 fn json_value_to_value(value: &serde_json::Value) -> EvaluationResult<Value> {
     match value {
+        serde_json::Value::Null => Ok(Value::Null),
         serde_json::Value::Bool(value) => Ok(Value::Bool(*value)),
-        serde_json::Value::Number(value) if value.is_i64() => {
-            Ok(Value::Int(value.as_i64().unwrap()))
-        }
-        serde_json::Value::Number(value) if value.is_f64() => {
-            Ok(Value::Float(value.as_f64().unwrap()))
-        }
-        serde_json::Value::String(value) => Ok(Value::String(value.to_string())),
+        serde_json::Value::Number(value) => match value.as_i64() {
+            Some(value) => Ok(Value::Int(value)),
+            None => value.as_f64().map(Value::Float).ok_or_else(|| {
+                EvaluationError::builder()
+                    .code(crate::EvaluationErrorCode::TypeMismatch)
+                    .message("Failed to convert JSON number")
+                    .build()
+            }),
+        },
+        serde_json::Value::String(value) => Ok(Value::String(value.clone())),
         serde_json::Value::Array(array) => Ok(Value::Array(
             array
                 .iter()
-                .map(|x| json_value_to_value(x))
+                .map(json_value_to_value)
                 .collect::<Result<Vec<_>, _>>()?,
         )),
         serde_json::Value::Object(object) => {
@@ -41,10 +47,35 @@ fn json_value_to_value(value: &serde_json::Value) -> EvaluationResult<Value> {
 
             Ok(Value::Struct(result))
         }
-        _ => Err(EvaluationError::builder()
-            .code(crate::EvaluationErrorCode::TypeMismatch)
-            .message("Failed to convert from JSON")
-            .build()),
+    }
+}
+
+impl From<Value> for serde_json::Value {
+    fn from(value: Value) -> Self {
+        Self::from(&value)
+    }
+}
+
+/// Convert to JSON. A float that JSON cannot represent (NaN or infinite) becomes `null`.
+impl From<&Value> for serde_json::Value {
+    fn from(value: &Value) -> Self {
+        match value {
+            Value::Null => Self::Null,
+            Value::Bool(value) => Self::Bool(*value),
+            Value::Int(value) => Self::Number((*value).into()),
+            Value::Float(value) => {
+                serde_json::Number::from_f64(*value).map_or(Self::Null, Self::Number)
+            }
+            Value::String(value) => Self::String(value.clone()),
+            Value::Array(array) => Self::Array(array.iter().map(Self::from).collect()),
+            Value::Struct(value) => Self::Object(
+                value
+                    .fields
+                    .iter()
+                    .map(|(key, value)| (key.clone(), Self::from(value)))
+                    .collect(),
+            ),
+        }
     }
 }
 
@@ -109,10 +140,77 @@ mod tests {
     }
 
     #[test]
-    fn convert_invalid_data() {
-        let json = serde_json::Value::Null;
-        let result = Value::try_from(json);
+    fn convert_null() {
+        assert_eq!(Value::try_from(serde_json::Value::Null), Ok(Value::Null));
 
-        assert!(result.is_err());
+        let json = serde_json::json!({ "nickname": null, "tags": [null, "a"] });
+        assert_eq!(
+            Value::try_from(&json).unwrap(),
+            Value::Struct(
+                StructValue::default()
+                    .with_field("nickname", Value::Null)
+                    .with_field("tags", Value::Array(vec![Value::Null, "a".into()])),
+            )
+        );
+    }
+
+    #[test]
+    #[allow(clippy::cast_precision_loss)]
+    fn convert_numbers() {
+        assert_eq!(
+            Value::try_from(serde_json::json!(i64::MAX)),
+            Ok(Value::Int(i64::MAX))
+        );
+        assert_eq!(
+            Value::try_from(serde_json::json!(i64::MIN)),
+            Ok(Value::Int(i64::MIN))
+        );
+        // Previously an error: a `u64` above `i64::MAX` is neither `i64` nor `f64` in serde_json.
+        assert_eq!(
+            Value::try_from(serde_json::json!(u64::MAX)),
+            Ok(Value::Float(u64::MAX as f64))
+        );
+    }
+
+    #[test]
+    fn convert_to_json() {
+        let value = Value::Struct(
+            StructValue::default()
+                .with_field("id", 100)
+                .with_field("ratio", 0.5)
+                .with_field("name", "Bob")
+                .with_field("active", true)
+                .with_field("nickname", Value::Null)
+                .with_field("phones", Value::Array(vec!["12345".into(), 678.into()])),
+        );
+
+        let json = serde_json::Value::from(&value);
+        assert_eq!(
+            json,
+            serde_json::json!({
+                "id": 100,
+                "ratio": 0.5,
+                "name": "Bob",
+                "active": true,
+                "nickname": null,
+                "phones": ["12345", 678]
+            })
+        );
+
+        // The conversion round-trips.
+        assert_eq!(Value::try_from(&json), Ok(value.clone()));
+        assert_eq!(serde_json::Value::from(value), json);
+    }
+
+    #[test]
+    fn non_finite_float_converts_to_null() {
+        assert_eq!(
+            serde_json::Value::from(Value::Float(f64::NAN)),
+            serde_json::Value::Null
+        );
+        assert_eq!(
+            serde_json::Value::from(Value::Float(f64::INFINITY)),
+            serde_json::Value::Null
+        );
     }
 }
