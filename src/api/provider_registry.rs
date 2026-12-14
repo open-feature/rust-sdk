@@ -1,9 +1,9 @@
+use std::collections::HashMap;
 use std::sync::Arc;
-use std::{borrow::Borrow, collections::HashMap};
 
 use tokio::sync::RwLock;
 
-use crate::provider::{FeatureProvider, NoOpProvider};
+use crate::provider::{FeatureProvider, NoOpProvider, ProviderError, ProviderStatus};
 
 use super::global_evaluation_context::GlobalEvaluationContext;
 
@@ -22,7 +22,7 @@ impl ProviderRegistry {
         let mut providers: HashMap<String, FeatureProviderWrapper> = HashMap::new();
         providers.insert(
             String::default(),
-            FeatureProviderWrapper::new(NoOpProvider::default()),
+            FeatureProviderWrapper::new(NoOpProvider::default(), ProviderStatus::NotReady),
         );
 
         Self {
@@ -31,31 +31,33 @@ impl ProviderRegistry {
         }
     }
 
-    pub async fn set_default<T: FeatureProvider>(&self, mut provider: T) {
-        let mut map = self.providers.write().await;
-        map.remove("");
-
-        provider
-            .initialize(self.global_evaluation_context.get().await.borrow())
-            .await;
-
-        map.insert(String::default(), FeatureProviderWrapper::new(provider));
+    pub async fn set_default<T: FeatureProvider>(&self, provider: T) -> Result<(), ProviderError> {
+        self.set_named("", provider).await
     }
 
-    pub async fn set_named<T: FeatureProvider>(&self, name: &str, mut provider: T) {
-        // Drop the already registered provider if any.
-        if self.get_named(name).await.is_some() {
-            self.providers.write().await.remove(name);
-        }
+    /// Initialize `provider`, then bind it to `name` with the status the result implies.
+    ///
+    /// No registry lock is held while `initialize` runs, so the provider currently bound to `name`
+    /// keeps serving evaluations until the new one replaces it.
+    pub async fn set_named<T: FeatureProvider>(
+        &self,
+        name: &str,
+        mut provider: T,
+    ) -> Result<(), ProviderError> {
+        let context = self.global_evaluation_context.get().await.clone();
+        let result = provider.initialize(&context).await;
 
-        provider
-            .initialize(self.global_evaluation_context.get().await.borrow())
-            .await;
+        let status = match result {
+            Ok(()) => ProviderStatus::Ready,
+            Err(_) => ProviderStatus::Error,
+        };
 
-        self.providers
-            .write()
-            .await
-            .insert(name.to_string(), FeatureProviderWrapper::new(provider));
+        self.providers.write().await.insert(
+            name.to_string(),
+            FeatureProviderWrapper::new(provider, status),
+        );
+
+        result
     }
 
     pub async fn get(&self, name: &str) -> FeatureProviderWrapper {
@@ -89,14 +91,133 @@ impl Default for ProviderRegistry {
 // ============================================================
 
 #[derive(Clone)]
-pub struct FeatureProviderWrapper(Arc<dyn FeatureProvider>);
+pub struct FeatureProviderWrapper {
+    provider: Arc<dyn FeatureProvider>,
+    status: ProviderStatus,
+}
 
 impl FeatureProviderWrapper {
-    pub fn new(provider: impl FeatureProvider) -> Self {
-        Self(Arc::new(provider))
+    pub fn new(provider: impl FeatureProvider, status: ProviderStatus) -> Self {
+        Self {
+            provider: Arc::new(provider),
+            status,
+        }
     }
 
     pub fn get(&self) -> Arc<dyn FeatureProvider> {
-        self.0.clone()
+        self.provider.clone()
+    }
+
+    /// The status the SDK recorded for this provider.
+    pub fn status(&self) -> ProviderStatus {
+        self.status
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use tokio::sync::{oneshot, Notify};
+
+    use super::*;
+    use crate::{
+        provider::{ProviderMetadata, ResolutionDetails},
+        EvaluationContext, EvaluationResult, StructValue,
+    };
+
+    /// A provider whose `initialize` signals that it started, then waits to be released.
+    struct SlowProvider {
+        metadata: ProviderMetadata,
+        started: Option<oneshot::Sender<()>>,
+        release: Arc<Notify>,
+    }
+
+    #[async_trait::async_trait]
+    impl FeatureProvider for SlowProvider {
+        async fn initialize(&mut self, _context: &EvaluationContext) -> Result<(), ProviderError> {
+            if let Some(started) = self.started.take() {
+                let _ = started.send(());
+            }
+            self.release.notified().await;
+            Ok(())
+        }
+
+        fn metadata(&self) -> &ProviderMetadata {
+            &self.metadata
+        }
+
+        async fn resolve_bool_value(
+            &self,
+            _flag_key: &str,
+            _evaluation_context: &EvaluationContext,
+        ) -> EvaluationResult<ResolutionDetails<bool>> {
+            unimplemented!()
+        }
+
+        async fn resolve_int_value(
+            &self,
+            _flag_key: &str,
+            _evaluation_context: &EvaluationContext,
+        ) -> EvaluationResult<ResolutionDetails<i64>> {
+            unimplemented!()
+        }
+
+        async fn resolve_float_value(
+            &self,
+            _flag_key: &str,
+            _evaluation_context: &EvaluationContext,
+        ) -> EvaluationResult<ResolutionDetails<f64>> {
+            unimplemented!()
+        }
+
+        async fn resolve_string_value(
+            &self,
+            _flag_key: &str,
+            _evaluation_context: &EvaluationContext,
+        ) -> EvaluationResult<ResolutionDetails<String>> {
+            unimplemented!()
+        }
+
+        async fn resolve_struct_value(
+            &self,
+            _flag_key: &str,
+            _evaluation_context: &EvaluationContext,
+        ) -> EvaluationResult<ResolutionDetails<StructValue>> {
+            unimplemented!()
+        }
+    }
+
+    #[tokio::test]
+    async fn initialize_runs_without_holding_the_registry_lock() {
+        let registry = ProviderRegistry::default();
+        let (started, started_rx) = oneshot::channel();
+        let release = Arc::new(Notify::new());
+
+        let provider = SlowProvider {
+            metadata: ProviderMetadata::new("slow"),
+            started: Some(started),
+            release: release.clone(),
+        };
+
+        let task = tokio::spawn({
+            let registry = registry.clone();
+            async move { registry.set_default(provider).await }
+        });
+        started_rx.await.unwrap();
+
+        // While `initialize` runs, the registry can be read and the previous provider is used.
+        assert!(registry.providers.try_read().is_ok());
+        assert_eq!(
+            registry.get_default().await.get().metadata().name,
+            "No-op Provider"
+        );
+
+        release.notify_one();
+        task.await.unwrap().unwrap();
+
+        let provider = registry.get_default().await;
+        assert_eq!(provider.get().metadata().name, "slow");
+        assert_eq!(provider.status(), ProviderStatus::Ready);
     }
 }

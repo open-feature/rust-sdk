@@ -305,7 +305,7 @@ mod tests {
         let mut mock_provider = MockFeatureProvider::default();
 
         mock_provider.expect_hooks().return_const(vec![]);
-        mock_provider.expect_initialize().return_const(());
+        mock_provider.expect_initialize().return_const(Ok(()));
         mock_provider
             .expect_metadata()
             .return_const(ProviderMetadata::default());
@@ -441,7 +441,7 @@ mod tests {
         let mut mock_provider = MockFeatureProvider::default();
 
         mock_provider.expect_hooks().return_const(vec![]);
-        mock_provider.expect_initialize().return_const(());
+        mock_provider.expect_initialize().return_const(Ok(()));
         mock_provider
             .expect_metadata()
             .return_const(ProviderMetadata::default());
@@ -480,7 +480,7 @@ mod tests {
         let mut seq = mockall::Sequence::new();
 
         mock_provider.expect_hooks().return_const(vec![]);
-        mock_provider.expect_initialize().return_const(());
+        mock_provider.expect_initialize().return_const(Ok(()));
         mock_provider
             .expect_metadata()
             .return_const(ProviderMetadata::default());
@@ -531,7 +531,7 @@ mod tests {
             let mut seq = mockall::Sequence::new();
 
             mock_provider.expect_hooks().return_const(vec![]);
-            mock_provider.expect_initialize().return_const(());
+            mock_provider.expect_initialize().return_const(Ok(()));
             mock_provider.expect_resolve_bool_value().never();
             mock_provider
                 .expect_metadata()
@@ -587,7 +587,7 @@ mod tests {
             let mut seq = mockall::Sequence::new();
 
             mock_provider.expect_hooks().return_const(vec![]);
-            mock_provider.expect_initialize().return_const(());
+            mock_provider.expect_initialize().return_const(Ok(()));
             mock_provider
                 .expect_metadata()
                 .return_const(ProviderMetadata::default());
@@ -638,7 +638,7 @@ mod tests {
         let mut seq = mockall::Sequence::new();
 
         mock_provider.expect_hooks().return_const(vec![]);
-        mock_provider.expect_initialize().return_const(());
+        mock_provider.expect_initialize().return_const(Ok(()));
         mock_provider
             .expect_metadata()
             .return_const(ProviderMetadata::default());
@@ -785,7 +785,7 @@ mod tests {
         provider
             .expect_hooks()
             .return_const(vec![HookWrapper::new(mock_provider_hook)]);
-        provider.expect_initialize().return_const(());
+        provider.expect_initialize().return_const(Ok(()));
         provider
             .expect_metadata()
             .return_const(ProviderMetadata::default());
@@ -827,7 +827,7 @@ mod tests {
         let mut seq = mockall::Sequence::new();
 
         mock_provider.expect_hooks().return_const(vec![]);
-        mock_provider.expect_initialize().return_const(());
+        mock_provider.expect_initialize().return_const(Ok(()));
         mock_provider.expect_resolve_bool_value().never();
         mock_provider
             .expect_metadata()
@@ -949,7 +949,7 @@ mod tests {
         provider
             .expect_hooks()
             .return_const(vec![HookWrapper::new(mock_provider_hook)]);
-        provider.expect_initialize().return_const(());
+        provider.expect_initialize().return_const(Ok(()));
         provider
             .expect_metadata()
             .return_const(ProviderMetadata::default());
@@ -984,7 +984,7 @@ mod tests {
     ) -> MockFeatureProvider {
         let mut mock_provider = MockFeatureProvider::default();
         mock_provider.expect_hooks().return_const(vec![]);
-        mock_provider.expect_initialize().return_const(());
+        mock_provider.expect_initialize().return_const(Ok(()));
         mock_provider
             .expect_metadata()
             .return_const(ProviderMetadata::default());

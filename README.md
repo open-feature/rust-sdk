@@ -183,6 +183,14 @@ let mut api = OpenFeature::singleton_mut().await;
 api.set_provider(NoOpProvider::default()).await;
 ```
 
+To find out whether the provider initialized, use `set_provider_and_wait`. It returns the error from the provider's `initialize` function, if any. The provider is set either way.
+
+```rust
+if let Err(error) = api.set_provider_and_wait(NoOpProvider::default()).await {
+    eprintln!("The provider is not ready: {error}");
+}
+```
+
 In some situations, it may be beneficial to register multiple providers in the same application.
 This is possible using [named clients](#named-clients), which is covered in more detail below.
 
