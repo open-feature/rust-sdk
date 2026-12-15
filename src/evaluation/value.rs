@@ -255,6 +255,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn null_value() {
+        assert!(Value::Null.is_null());
+        assert!(!Value::Bool(false).is_null());
+        assert_eq!(Value::Null.get_type(), Type::Null);
+        assert_eq!(Type::Null.to_string(), "null");
+        assert_eq!(Value::Null.as_struct(), None);
+    }
+
+    #[test]
     fn build_value() {
         let alex = StructValue::default()
             .with_field("is_male", false)

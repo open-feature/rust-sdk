@@ -21,6 +21,7 @@ pub struct EvaluationContext {
 
     /// The evaluation context MUST support the inclusion of custom fields, having keys of type
     /// string, and values of type boolean | string | number | datetime | structure.
+    /// Values can also be null, or a list or map of values that providers can inspect.
     pub custom_fields: HashMap<String, EvaluationContextFieldValue>,
 }
 

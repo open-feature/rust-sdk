@@ -13,7 +13,11 @@ pub enum EvaluationContextFieldValue {
     Float(f64),
     String(String),
     DateTime(OffsetDateTime),
-    Struct(Arc<dyn Any + Send + Sync>), // TODO: better to make structure in similar way as serde_json::Value
+    /// An opaque value that only a provider that knows its concrete type can read, through
+    /// [`Self::as_struct`] and a downcast. It never compares equal, even to a clone of itself,
+    /// including inside a [`Self::List`] or [`Self::Map`]. Use [`Self::List`] or [`Self::Map`]
+    /// for data that providers should inspect.
+    Struct(Arc<dyn Any + Send + Sync>),
     /// A list of values that providers can inspect, unlike the opaque [`Self::Struct`].
     List(Vec<EvaluationContextFieldValue>),
     /// A map of named values that providers can inspect, unlike the opaque [`Self::Struct`].
@@ -412,5 +416,20 @@ mod tests {
         assert_eq!(email, &EvaluationContextFieldValue::Null);
         assert_eq!(email.as_str(), None);
         assert_ne!(email, &EvaluationContextFieldValue::from(""));
+        assert_ne!(email, &EvaluationContextFieldValue::from(Vec::<i64>::new()));
+    }
+
+    #[test]
+    fn map_field_equality() {
+        let map = |value: i64| {
+            EvaluationContextFieldValue::from(HashMap::from([("a".to_string(), value)]))
+        };
+
+        assert_eq!(map(1), map(1));
+        assert_ne!(map(1), map(2));
+        assert_ne!(
+            map(1),
+            EvaluationContextFieldValue::from(HashMap::from([("b".to_string(), 1)]))
+        );
     }
 }

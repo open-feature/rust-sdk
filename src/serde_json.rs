@@ -1,5 +1,10 @@
 use crate::{EvaluationError, EvaluationResult, StructValue, Value};
 
+/// Convert a JSON value. `null` becomes [`Value::Null`], and a number that does not fit in an
+/// `i64`, such as a large `u64`, becomes the nearest [`Value::Float`], which can lose precision.
+///
+/// Conversion fails with a type mismatch only for a number with no finite `f64` value, which
+/// serde_json can produce when its `arbitrary_precision` feature is enabled.
 impl TryFrom<serde_json::Value> for Value {
     type Error = EvaluationError;
 
@@ -8,6 +13,11 @@ impl TryFrom<serde_json::Value> for Value {
     }
 }
 
+/// Convert a JSON value. `null` becomes [`Value::Null`], and a number that does not fit in an
+/// `i64`, such as a large `u64`, becomes the nearest [`Value::Float`], which can lose precision.
+///
+/// Conversion fails with a type mismatch only for a number with no finite `f64` value, which
+/// serde_json can produce when its `arbitrary_precision` feature is enabled.
 impl TryFrom<&serde_json::Value> for Value {
     type Error = EvaluationError;
 
@@ -16,8 +26,6 @@ impl TryFrom<&serde_json::Value> for Value {
     }
 }
 
-/// Convert a JSON value. Every JSON value converts: `null` becomes [`Value::Null`], and a number
-/// that does not fit in an `i64`, such as a large `u64`, becomes the nearest [`Value::Float`].
 fn json_value_to_value(value: &serde_json::Value) -> EvaluationResult<Value> {
     match value {
         serde_json::Value::Null => Ok(Value::Null),
@@ -165,11 +173,11 @@ mod tests {
             Value::try_from(serde_json::json!(i64::MIN)),
             Ok(Value::Int(i64::MIN))
         );
-        // Previously an error: a `u64` above `i64::MAX` is neither `i64` nor `f64` in serde_json.
-        assert_eq!(
-            Value::try_from(serde_json::json!(u64::MAX)),
-            Ok(Value::Float(u64::MAX as f64))
-        );
+        // A `u64` above `i64::MAX` converts to the nearest float, so it does not round-trip.
+        let json = serde_json::json!(u64::MAX);
+        let value = Value::try_from(&json).unwrap();
+        assert_eq!(value, Value::Float(u64::MAX as f64));
+        assert_ne!(serde_json::Value::from(value), json);
     }
 
     #[test]
