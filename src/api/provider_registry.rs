@@ -7,7 +7,7 @@ use tokio::sync::RwLock;
 use crate::provider::{FeatureProvider, NoOpProvider, ProviderError, ProviderStatus};
 
 use super::events::{
-    run_handlers, status_matches, EventDetails, EventHandler, EventHandlers, ProviderEvent,
+    self, EventDetails, EventHandler, EventHandlerId, EventHandlers, ProviderEvent,
     ProviderEventEmitter,
 };
 use super::global_evaluation_context::GlobalEvaluationContext;
@@ -57,84 +57,68 @@ impl ProviderRegistry {
         mut provider: T,
     ) -> Result<(), ProviderError> {
         let status = Arc::new(StdRwLock::new(ProviderStatus::NotReady));
-        let wrapper_id = next_wrapper_id();
-        let emitter = ProviderEventEmitter::new(
-            wrapper_id,
-            status.clone(),
-            self.providers.clone(),
-            self.handlers.clone(),
-        );
+        let registration_id = next_registration_id();
+        let emitter =
+            ProviderEventEmitter::new(registration_id, status.clone(), self.handlers.clone());
+        let registration = emitter.registration();
         provider.set_event_emitter(emitter.clone());
         let emits_lifecycle_events = provider.emits_lifecycle_events();
 
         let context = self.global_evaluation_context.get().await.clone();
         let result = provider.initialize(&context).await;
 
-        let (event, details) = match &result {
-            Ok(()) => (ProviderEvent::Ready, EventDetails::default()),
-            Err(error) => (
-                ProviderEvent::Error,
-                EventDetails {
+        // Legacy providers rely on the SDK to emit their lifecycle events (spec Appendix E). So do
+        // providers that emitted no event that sets their status, such as those that do not
+        // implement `initialize` (spec 2.8.5.1). The event is queued behind those the provider emitted.
+        if !emits_lifecycle_events || !emitter.emitted_lifecycle_event() {
+            let details = match &result {
+                Ok(()) => EventDetails::default(),
+                Err(error) => EventDetails {
                     message: error.message.clone(),
                     error_code: Some(error.code.clone()),
                     ..EventDetails::default()
                 },
-            ),
-        };
-
-        self.providers.write().await.insert(
-            name.to_string(),
-            FeatureProviderWrapper::with_id(wrapper_id, provider, status),
-        );
-        emitter.registered().await;
-
-        // Legacy providers rely on the SDK to emit their lifecycle events (spec Appendix E).
-        if !emits_lifecycle_events {
-            emitter.emit(event, details).await;
+            };
+            let event = match result {
+                Ok(()) => ProviderEvent::Ready,
+                Err(_) => ProviderEvent::Error,
+            };
+            emitter.emit(event, details);
         }
+
+        let wrapper = FeatureProviderWrapper::new(provider, status.clone());
+        {
+            let mut providers = self.providers.write().await;
+            self.handlers
+                .bind(name, registration_id, &wrapper.provider, status);
+            providers.insert(name.to_string(), wrapper);
+        }
+        emitter.registered();
+        drop(registration);
 
         result
     }
 
     /// Add an API-level handler. It runs at once for every registered provider that is already in
     /// the state `event` leads to.
-    pub async fn add_api_handler(&self, event: ProviderEvent, handler: EventHandler) {
-        self.handlers.add_api_handler(event, handler.clone());
-
-        let mut seen = Vec::new();
-        let matching: Vec<EventDetails> = self
-            .providers
-            .read()
-            .await
-            .values()
-            .filter(|provider| {
-                let new = !seen.contains(&provider.id());
-                seen.push(provider.id());
-                new && status_matches(event, provider.status())
-            })
-            .map(FeatureProviderWrapper::event_details)
-            .collect();
-
-        for details in matching {
-            run_handlers(std::slice::from_ref(&handler), &details);
-        }
+    pub fn add_api_handler(&self, event: ProviderEvent, handler: EventHandler) -> EventHandlerId {
+        events::add_api_handler(&self.handlers, event, handler)
     }
 
     /// Add a handler for the clients of `domain`. It runs at once if the provider these clients
     /// use is already in the state `event` leads to.
-    pub async fn add_client_handler(
+    pub fn add_client_handler(
         &self,
         domain: &str,
         event: ProviderEvent,
         handler: EventHandler,
-    ) {
-        self.handlers
-            .add_client_handler(domain, event, handler.clone());
+    ) -> EventHandlerId {
+        events::add_client_handler(&self.handlers, domain, event, handler)
+    }
 
-        let provider = self.get(domain).await;
-        if status_matches(event, provider.status()) {
-            run_handlers(&[handler], &provider.event_details());
-        }
+    /// Remove the API or client handler `id`.
+    pub fn remove_handler(&self, id: EventHandlerId) {
+        self.handlers.remove(id);
     }
 
     pub async fn get(&self, name: &str) -> FeatureProviderWrapper {
@@ -153,7 +137,9 @@ impl ProviderRegistry {
     }
 
     pub async fn clear(&self) {
-        self.providers.write().await.clear();
+        let mut providers = self.providers.write().await;
+        self.handlers.clear();
+        providers.clear();
     }
 }
 
@@ -167,30 +153,21 @@ impl Default for ProviderRegistry {
 //  FeatureProviderWrapper
 // ============================================================
 
-fn next_wrapper_id() -> u64 {
+/// Identifies a registration, so that a provider's emitter only reaches the clients bound to it.
+fn next_registration_id() -> u64 {
     static NEXT_ID: AtomicU64 = AtomicU64::new(0);
     NEXT_ID.fetch_add(1, Ordering::Relaxed)
 }
 
 #[derive(Clone)]
 pub struct FeatureProviderWrapper {
-    id: u64,
     provider: Arc<dyn FeatureProvider>,
     status: Arc<StdRwLock<ProviderStatus>>,
 }
 
 impl FeatureProviderWrapper {
     pub fn new(provider: impl FeatureProvider, status: Arc<StdRwLock<ProviderStatus>>) -> Self {
-        Self::with_id(next_wrapper_id(), provider, status)
-    }
-
-    fn with_id(
-        id: u64,
-        provider: impl FeatureProvider,
-        status: Arc<StdRwLock<ProviderStatus>>,
-    ) -> Self {
         Self {
-            id,
             provider: Arc::new(provider),
             status,
         }
@@ -200,22 +177,9 @@ impl FeatureProviderWrapper {
         self.provider.clone()
     }
 
-    /// Identifies this registration, so that a provider's emitter only reaches the clients bound
-    /// to it.
-    pub fn id(&self) -> u64 {
-        self.id
-    }
-
     /// The status the SDK recorded for this provider.
     pub fn status(&self) -> ProviderStatus {
         *self.status.read().unwrap()
-    }
-
-    fn event_details(&self) -> EventDetails {
-        EventDetails {
-            provider_name: self.provider.metadata().name.clone(),
-            ..EventDetails::default()
-        }
     }
 }
 

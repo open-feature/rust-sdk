@@ -5,7 +5,7 @@ mod client;
 pub use client::{Client, ClientMetadata};
 
 mod events;
-pub use events::{EventDetails, EventHandler, ProviderEvent, ProviderEventEmitter};
+pub use events::{EventDetails, EventHandlerId, ProviderEvent, ProviderEventEmitter};
 
 mod provider_registry;
 

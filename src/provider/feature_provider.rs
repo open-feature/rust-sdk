@@ -53,7 +53,10 @@ pub trait FeatureProvider: Send + Sync + 'static {
 
     /// Return true if the provider emits its own lifecycle events: `ProviderEvent::Ready` before
     /// `initialize` returns `Ok`, and `ProviderEvent::Error` before it returns `Err`. The SDK then
-    /// derives the provider status only from the provider's events, and emits none itself.
+    /// derives the provider status only from the provider's events, and emits none itself. If the
+    /// provider emits no event that sets its status (READY, ERROR or STALE) before `initialize`
+    /// returns, for example because it does not implement `initialize`, the SDK emits READY or
+    /// ERROR from the result instead.
     ///
     /// The default, false, keeps the legacy behavior: the SDK emits READY or ERROR after
     /// `initialize` returns. Spec v0.9.0 deprecates that behavior (spec 2.8, Appendix E).
@@ -65,6 +68,8 @@ pub trait FeatureProvider: Send + Sync + 'static {
     /// provider, with possible values NOT_READY, READY, or ERROR.
     ///
     /// Providers without this field can be assumed to be ready immediately.
+    ///
+    /// The SDK does not read it: the status it reports comes from the provider's events.
     fn status(&self) -> ProviderStatus {
         ProviderStatus::Ready
     }

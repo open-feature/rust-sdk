@@ -376,19 +376,21 @@ API handlers run for events from any provider. Client handlers run only for even
 A handler added when its provider is already in the matching state, such as READY, runs at once.
 
 ```rust
-let mut api = OpenFeature::singleton_mut().await;
-api.add_handler(ProviderEvent::Stale, |details: &EventDetails| {
+let api = OpenFeature::singleton().await;
+let id = api.add_handler(ProviderEvent::Stale, |details: &EventDetails| {
     println!("{} may serve outdated flags", details.provider_name);
-})
-.await;
+});
 
 let client = api.create_client();
-client
-    .add_handler(ProviderEvent::ConfigurationChanged, |details: &EventDetails| {
-        println!("Flags changed: {:?}", details.flags_changed);
-    })
-    .await;
+client.add_handler(ProviderEvent::ConfigurationChanged, |details: &EventDetails| {
+    println!("Flags changed: {:?}", details.flags_changed);
+});
+
+// Later:
+api.remove_handler(id);
 ```
+
+Handlers run synchronously, one event at a time, in the order the provider emitted them. Keep them short and spawn longer work.
 
 A provider emits events through the `ProviderEventEmitter` that the SDK passes to `FeatureProvider::set_event_emitter`:
 
@@ -398,14 +400,10 @@ fn set_event_emitter(&mut self, emitter: ProviderEventEmitter) {
 }
 
 // Later, after a configuration update:
-emitter
-    .emit(ProviderEvent::ConfigurationChanged, EventDetails::default())
-    .await;
+emitter.emit(ProviderEvent::ConfigurationChanged, EventDetails::default());
 ```
 
-A provider that emits its own `PROVIDER_READY` before `initialize` returns `Ok`, and `PROVIDER_ERROR` before it returns `Err`, should say so by returning `true` from `FeatureProvider::emits_lifecycle_events`. The SDK then emits no lifecycle events for it. Otherwise the SDK emits `PROVIDER_READY` or `PROVIDER_ERROR` when `initialize` returns. The OpenFeature specification deprecates that behavior.
-
-Event handlers cannot be removed yet.
+A provider that emits its own `PROVIDER_READY` and `PROVIDER_ERROR` during `initialize` returns `true` from `FeatureProvider::emits_lifecycle_events`. Otherwise, or if the provider emits no such event before `initialize` returns, the SDK emits one when `initialize` returns.
 
 ### Shutdown
 

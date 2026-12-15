@@ -4,7 +4,7 @@ use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::{
     provider::{FeatureProvider, ProviderError, ProviderMetadata, ProviderStatus},
-    Client, EvaluationContext, EventDetails, Hook, HookWrapper, ProviderEvent,
+    Client, EvaluationContext, EventDetails, EventHandlerId, Hook, HookWrapper, ProviderEvent,
 };
 
 use super::{
@@ -52,16 +52,18 @@ impl OpenFeature {
     /// Set the default provider.
     ///
     /// The provider's `initialize` function runs first, and the current default provider keeps
-    /// serving evaluations until it returns. If initialization fails, the provider is still set,
-    /// with an ERROR status. Use [`Self::set_provider_and_wait`] to get the initialization error.
+    /// serving evaluations until it returns. If initialization fails, the provider is still set.
+    /// The call returns once the handlers of the provider's initialization events have run. Use
+    /// [`Self::set_provider_and_wait`] to get the initialization error.
     pub async fn set_provider<T: FeatureProvider>(&mut self, provider: T) {
         let _ = self.provider_registry.set_default(provider).await;
     }
 
     /// Set the default provider and return the result of its `initialize` function.
     ///
-    /// The provider is set whatever the result, with a READY status on success and an ERROR status
-    /// on failure.
+    /// The provider is set whatever the result. Its status is READY on success and ERROR on
+    /// failure, unless the provider emits its own lifecycle events, which then set it (see
+    /// [`FeatureProvider::emits_lifecycle_events`]).
     pub async fn set_provider_and_wait<T: FeatureProvider>(
         &mut self,
         provider: T,
@@ -112,17 +114,28 @@ impl OpenFeature {
             .map(|provider| provider.get().metadata().clone())
     }
 
-    /// Add a handler for `event`, emitted by any provider.
+    /// Add a handler for `event`, emitted by any provider, and return its id for
+    /// [`Self::remove_handler`].
     ///
     /// The handler also runs at once for every registered provider that is already in the state
     /// `event` leads to, such as READY. Handlers persist across provider changes.
-    pub async fn add_handler<F>(&mut self, event: ProviderEvent, handler: F)
+    ///
+    /// Handlers run on the thread that processes the event, and may run while the caller of
+    /// `set_provider` holds [`Self::singleton_mut`]. Keep them short, and spawn any work that
+    /// needs the API. A panicking handler does not stop the others. A handler that captures a
+    /// [`Client`] keeps this API's providers alive until [`Self::shutdown`].
+    pub fn add_handler<F>(&self, event: ProviderEvent, handler: F) -> EventHandlerId
     where
         F: Fn(&EventDetails) + Send + Sync + 'static,
     {
         self.provider_registry
             .add_api_handler(event, Arc::new(handler))
-            .await;
+    }
+
+    /// Remove a handler added by [`Self::add_handler`] or [`Client::add_handler`]. An event that
+    /// was already being processed may still run it once.
+    pub fn remove_handler(&self, id: EventHandlerId) {
+        self.provider_registry.remove_handler(id);
     }
 
     /// Return the status of the default (unnamed) provider.

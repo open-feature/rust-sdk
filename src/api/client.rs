@@ -3,8 +3,8 @@ use std::{future::Future, pin::Pin, sync::Arc};
 use crate::{
     provider::{FeatureProvider, ResolutionDetails},
     EvaluationContext, EvaluationDetails, EvaluationError, EvaluationErrorCode, EvaluationOptions,
-    EvaluationResult, EventDetails, Hook, HookContext, HookData, HookHints, HookWrapper,
-    ProviderEvent, StructValue, Value,
+    EvaluationResult, EventDetails, EventHandlerId, Hook, HookContext, HookData, HookHints,
+    HookWrapper, ProviderEvent, StructValue, Value,
 };
 
 use super::{
@@ -60,17 +60,23 @@ impl Client {
         self.evaluation_context = evaluation_context;
     }
 
-    /// Add a handler for `event`, emitted by the provider this client uses.
+    /// Add a handler for `event`, emitted by the provider this client uses, and return its id for
+    /// [`Self::remove_handler`].
     ///
     /// The handler also runs at once if that provider is already in the state `event` leads to,
     /// such as READY. Handlers persist across provider changes.
-    pub async fn add_handler<F>(&self, event: ProviderEvent, handler: F)
+    pub fn add_handler<F>(&self, event: ProviderEvent, handler: F) -> EventHandlerId
     where
         F: Fn(&EventDetails) + Send + Sync + 'static,
     {
         self.provider_registry
             .add_client_handler(&self.metadata.name, event, Arc::new(handler))
-            .await;
+    }
+
+    /// Remove a handler added by [`Self::add_handler`]. An event that was already being processed
+    /// may still run it once.
+    pub fn remove_handler(&self, id: EventHandlerId) {
+        self.provider_registry.remove_handler(id);
     }
 
     /// Evaluate given `flag_key` with corresponding `evaluation_context` and `evaluation_options`
