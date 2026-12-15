@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use cucumber::{gherkin::Step, given, then, when, World};
+use cucumber::{gherkin::Step, given, then, when, writer::Stats as _, World};
 use open_feature::{
     Client, EvaluationContext, EvaluationContextFieldValue, EvaluationDetails, EvaluationError,
     EvaluationErrorCode, EvaluationOptions, FlagMetadata, FlagMetadataValue, Hook, HookContext,
@@ -623,6 +623,10 @@ async fn merged_context(world: &mut OfWorld, key: String, value: String) {
     );
 }
 
+/// How many scenarios pass with the default tags. A change that closes a gap raises this number,
+/// and a change that breaks a passing scenario fails the run.
+const EXPECTED_PASSED: usize = 70;
+
 #[tokio::main]
 async fn main() {
     let source = std::env::var("CONFORMANCE_FEATURES").unwrap_or_else(|_| {
@@ -655,13 +659,32 @@ async fn main() {
         ],
         _ => vec!["deprecated"],
     };
-    OfWorld::cucumber()
-        .filter_run_and_exit(features, move |feature, _, scenario| {
+    let check_count = excluded == ["deprecated"];
+    let writer = OfWorld::cucumber()
+        .fail_on_skipped()
+        .filter_run(features, move |feature, rule, scenario| {
             !feature
                 .tags
                 .iter()
+                .chain(rule.iter().flat_map(|rule| &rule.tags))
                 .chain(&scenario.tags)
                 .any(|tag| excluded.contains(&tag.as_str()))
         })
         .await;
+
+    // Scenarios fail today because the SDK lacks APIs, so the run checks the number that pass
+    // instead of requiring all of them.
+    let passed = writer.scenarios_stats().passed;
+    if writer.parsing_errors() > 0 || writer.hook_errors() > 0 {
+        eprintln!("conformance: the feature files did not parse or a hook failed");
+        std::process::exit(1);
+    }
+    if check_count && passed != EXPECTED_PASSED {
+        eprintln!(
+            "conformance: {passed} scenarios passed, but EXPECTED_PASSED in \
+             tests/conformance/main.rs is {EXPECTED_PASSED}; update it if the change is intended"
+        );
+        std::process::exit(1);
+    }
+    println!("conformance: {passed} scenarios passed");
 }

@@ -53,10 +53,11 @@ jobs:
       - name: Check code quality
         run: cargo clippy -- -D warnings
 
-  # The SDK does not pass the whole OpenFeature Gherkin suite yet, so this job reports results
-  # without failing the build. Remove `continue-on-error` once every scenario passes.
+  # Runs the OpenFeature Gherkin suite. It fails when the number of passing scenarios differs
+  # from EXPECTED_PASSED in tests/conformance/main.rs.
   conformance:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -65,7 +66,6 @@ jobs:
           toolchain: stable
 
       - name: Run Gherkin conformance suite
-        continue-on-error: true
         shell: bash
         run: |
           set +e
@@ -74,7 +74,7 @@ jobs:
           {
             echo '### OpenFeature Gherkin conformance'
             echo '```'
-            sed -n '/^\[Summary\]/,/ steps (/p' conformance.log
+            awk '/^\[Summary\]/{p=1} /^error: test failed/{exit} p' conformance.log
             echo '```'
             echo '#### Failed steps'
             echo '```'
