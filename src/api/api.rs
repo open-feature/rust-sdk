@@ -409,6 +409,9 @@ mod tests {
         provider
             .expect_initialize()
             .returning(move |_| Err(returned.clone()));
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::new("failing"));
         assert_eq!(
             api.set_named_provider_and_wait("named", provider).await,
             Err(error)
@@ -429,6 +432,9 @@ mod tests {
                 .code(EvaluationErrorCode::ProviderNotReady)
                 .build())
         });
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::new("failing"));
         api.set_provider(provider).await;
 
         assert_eq!(api.provider_status().await, ProviderStatus::Error);
