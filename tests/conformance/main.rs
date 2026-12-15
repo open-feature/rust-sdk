@@ -21,7 +21,7 @@ use open_feature::{
 use compat::{ConformanceProvider, Mode};
 use provider::{FlagType, InMemoryFlags};
 
-/// An evaluation result, normalized across SDK versions.
+/// An evaluation result in a form the steps can assert on.
 #[derive(Debug, Default)]
 pub struct Outcome {
     pub flag_key: String,
@@ -30,6 +30,8 @@ pub struct Outcome {
     pub reason: Option<String>,
     pub error_code: Option<String>,
     pub metadata: FlagMetadata,
+    /// Set when the SDK returned `Err` instead of evaluation details; only `error_code` is known.
+    pub error: Option<String>,
 }
 
 // ============================================================
@@ -210,16 +212,24 @@ impl OfWorld {
     }
 
     async fn evaluate(&mut self, options: Option<&EvaluationOptions>) {
-        let (flag_type, key, default) = self.flag.clone().expect("no flag");
+        let (flag_type, key, _) = self.flag.clone().expect("no flag");
         let context = (self.context != EvaluationContext::default()).then(|| self.context.clone());
         let client = self.client.as_ref().expect("no client");
-        self.outcome = Some(
-            compat::evaluate(client, flag_type, &key, &default, context.as_ref(), options).await,
-        );
+        self.outcome =
+            Some(compat::evaluate(client, flag_type, &key, context.as_ref(), options).await);
     }
 
     fn outcome(&self) -> &Outcome {
         self.outcome.as_ref().expect("flag was not evaluated")
+    }
+
+    /// The evaluation details, which the SDK does not return when an evaluation fails.
+    fn details(&self) -> &Outcome {
+        let outcome = self.outcome();
+        if let Some(error) = &outcome.error {
+            panic!("the SDK returned Err({error}) instead of evaluation details");
+        }
+        outcome
     }
 
     fn add_level_entry(&mut self, level: &str, key: &str, value: &str) {
@@ -365,13 +375,13 @@ async fn evaluated_with_options(world: &mut OfWorld) {
 async fn resolved_value(world: &mut OfWorld, expected: String) {
     let (flag_type, ..) = world.flag.clone().unwrap();
     let expected = parse_typed(flag_type, &expected);
-    let actual = &world.outcome().value;
+    let actual = &world.details().value;
     assert!(values_equal(actual, &expected), "{actual} != {expected}");
 }
 
 #[then(regex = r#"^the reason should be "(.*)"$"#)]
 async fn reason(world: &mut OfWorld, expected: String) {
-    assert_eq!(world.outcome().reason.as_deref(), Some(expected.as_str()));
+    assert_eq!(world.details().reason.as_deref(), Some(expected.as_str()));
 }
 
 #[then(regex = r#"^the error-code should be "(.*)"$"#)]
@@ -384,12 +394,12 @@ async fn error_code(world: &mut OfWorld, expected: String) {
 
 #[then(regex = r#"^the variant should be "(.*)"$"#)]
 async fn variant(world: &mut OfWorld, expected: String) {
-    assert_eq!(world.outcome().variant.as_deref(), Some(expected.as_str()));
+    assert_eq!(world.details().variant.as_deref(), Some(expected.as_str()));
 }
 
 #[then(regex = r#"^the flag key should be "(.*)"$"#)]
 async fn flag_key(world: &mut OfWorld, expected: String) {
-    assert_eq!(world.outcome().flag_key, expected);
+    assert_eq!(world.details().flag_key, expected);
 }
 
 #[then("the evaluation should complete without blocking")]
@@ -410,7 +420,7 @@ async fn metadata_contains(world: &mut OfWorld, step: &Step) {
             other => panic!("unknown metadata type {other}"),
         };
         assert_eq!(
-            world.outcome().metadata.values.get(key),
+            world.details().metadata.values.get(key),
             Some(&expected),
             "{key}"
         );
@@ -419,7 +429,7 @@ async fn metadata_contains(world: &mut OfWorld, step: &Step) {
 
 #[then("the resolved metadata is empty")]
 async fn metadata_empty(world: &mut OfWorld) {
-    assert!(world.outcome().metadata.values.is_empty());
+    assert!(world.details().metadata.values.is_empty());
 }
 
 #[then("the specified hooks should execute during evaluation")]

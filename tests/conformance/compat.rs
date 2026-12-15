@@ -229,21 +229,24 @@ fn outcome<T>(details: EvaluationDetails<T>, value: serde_json::Value) -> Outcom
         value,
         variant: details.variant,
         reason: details.reason.map(|r| r.to_string()),
-        error_code: None,
         metadata: details.flag_metadata,
+        ..Default::default()
     }
 }
 
-/// The `get_*_details` methods take no default and return `Err` on failure, so the harness
-/// falls back to the scenario's default, as an application calling `unwrap_or` would.
-fn fallback(key: &str, error: EvaluationError, fallback: &serde_json::Value) -> Outcome {
+/// The `get_*_details` methods take no default and return `Err` on failure, without evaluation
+/// details. The outcome keeps only the error, so steps that check the default value or the
+/// `ERROR` reason fail and say so.
+fn failed(error: EvaluationError) -> Outcome {
     Outcome {
-        flag_key: key.into(),
-        value: fallback.clone(),
-        variant: None,
-        reason: Some("ERROR".into()),
         error_code: Some(error.code.to_string()),
-        metadata: Default::default(),
+        error: Some(match error.message {
+            Some(message) if message != error.code.to_string() => {
+                format!("{}: {message}", error.code)
+            }
+            _ => error.code.to_string(),
+        }),
+        ..Default::default()
     }
 }
 
@@ -251,7 +254,6 @@ pub async fn evaluate(
     client: &Client,
     flag_type: FlagType,
     key: &str,
-    default: &serde_json::Value,
     context: Option<&EvaluationContext>,
     options: Option<&EvaluationOptions>,
 ) -> Outcome {
@@ -261,28 +263,28 @@ pub async fn evaluate(
                 let v = d.value.into();
                 outcome(d, v)
             }
-            Err(e) => fallback(key, e, default),
+            Err(e) => failed(e),
         },
         FlagType::Integer => match client.get_int_details(key, context, options).await {
             Ok(d) => {
                 let v = d.value.into();
                 outcome(d, v)
             }
-            Err(e) => fallback(key, e, default),
+            Err(e) => failed(e),
         },
         FlagType::Float => match client.get_float_details(key, context, options).await {
             Ok(d) => {
                 let v = d.value.into();
                 outcome(d, v)
             }
-            Err(e) => fallback(key, e, default),
+            Err(e) => failed(e),
         },
         FlagType::String => match client.get_string_details(key, context, options).await {
             Ok(d) => {
                 let v = d.value.clone().into();
                 outcome(d, v)
             }
-            Err(e) => fallback(key, e, default),
+            Err(e) => failed(e),
         },
         FlagType::Object => {
             match client
@@ -293,7 +295,7 @@ pub async fn evaluate(
                     let v = value_to_json(&Value::Struct(d.value.clone()));
                     outcome(d, v)
                 }
-                Err(e) => fallback(key, e, default),
+                Err(e) => failed(e),
             }
         }
     }

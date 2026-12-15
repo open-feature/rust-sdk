@@ -124,14 +124,12 @@ impl InMemoryFlags {
         let metadata = flag.metadata.as_ref().map(to_metadata);
 
         if flag.disabled {
-            // `FeatureProvider` does not receive the caller's default, so a disabled flag resolves
-            // to the type's zero value.
-            return Ok(Resolution {
-                value: zero_value(flag_type),
-                variant: None,
-                reason: EvaluationReason::Disabled,
-                metadata,
-            });
+            // A disabled flag resolves to the caller's default, which `FeatureProvider` does not
+            // receive. Fail instead of returning a value that could match the default by chance.
+            return Err(error(
+                EvaluationErrorCode::General("FeatureProvider receives no caller default".into()),
+                format!("flag {flag_key} is disabled"),
+            ));
         }
 
         let (variant, reason) = match &flag.context_evaluator {
@@ -173,16 +171,6 @@ fn error(code: EvaluationErrorCode, message: impl Into<String>) -> EvaluationErr
         .code(code)
         .message(message.into())
         .build()
-}
-
-fn zero_value(flag_type: FlagType) -> serde_json::Value {
-    match flag_type {
-        FlagType::Boolean => false.into(),
-        FlagType::String => "".into(),
-        FlagType::Integer => 0.into(),
-        FlagType::Float => 0.0.into(),
-        FlagType::Object => serde_json::json!({}),
-    }
 }
 
 fn to_metadata(map: &serde_json::Map<String, serde_json::Value>) -> FlagMetadata {
