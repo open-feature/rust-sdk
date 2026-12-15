@@ -213,8 +213,8 @@ mod tests {
         });
         started_rx.await.unwrap();
 
-        // While `initialize` runs, the registry can be read and the previous provider is used.
-        assert!(registry.providers.try_read().is_ok());
+        // While `initialize` runs, no registry lock is held and the previous provider is used.
+        assert!(registry.providers.try_write().is_ok());
         assert_eq!(
             registry.get_default().await.get().metadata().name,
             "No-op Provider"
@@ -225,6 +225,97 @@ mod tests {
 
         let provider = registry.get_default().await;
         assert_eq!(provider.get().metadata().name, "slow");
+        assert_eq!(provider.status(), ProviderStatus::Ready);
+    }
+
+    fn ready_provider(name: &'static str) -> crate::provider::MockFeatureProvider {
+        let mut provider = crate::provider::MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| Ok(()));
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::new(name));
+        provider
+    }
+
+    fn slow_provider(name: &'static str) -> (SlowProvider, oneshot::Receiver<()>, Arc<Notify>) {
+        let (started, started_rx) = oneshot::channel();
+        let release = Arc::new(Notify::new());
+        let provider = SlowProvider {
+            metadata: ProviderMetadata::new(name),
+            started: Some(started),
+            release: release.clone(),
+        };
+        (provider, started_rx, release)
+    }
+
+    #[tokio::test]
+    async fn replacing_named_provider_keeps_previous_one_during_initialize() {
+        let registry = ProviderRegistry::default();
+        registry
+            .set_named("a", ready_provider("old"))
+            .await
+            .unwrap();
+
+        let (provider, started, release) = slow_provider("new");
+        let task = tokio::spawn({
+            let registry = registry.clone();
+            async move { registry.set_named("a", provider).await }
+        });
+        started.await.unwrap();
+
+        // Clients bound to "a" keep using the previous named provider, not the default one.
+        let provider = registry.get("a").await;
+        assert_eq!(provider.get().metadata().name, "old");
+        assert_eq!(provider.status(), ProviderStatus::Ready);
+
+        release.notify_one();
+        task.await.unwrap().unwrap();
+        assert_eq!(registry.get("a").await.get().metadata().name, "new");
+    }
+
+    #[tokio::test]
+    async fn failed_initialize_replaces_named_provider() {
+        let registry = ProviderRegistry::default();
+        registry
+            .set_named("a", ready_provider("old"))
+            .await
+            .unwrap();
+
+        let mut provider = crate::provider::MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {
+            Err(ProviderError::builder()
+                .code(crate::EvaluationErrorCode::ProviderNotReady)
+                .build())
+        });
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::new("failing"));
+        assert!(registry.set_named("a", provider).await.is_err());
+
+        let provider = registry.get_named("a").await.unwrap();
+        assert_eq!(provider.get().metadata().name, "failing");
+        assert_eq!(provider.status(), ProviderStatus::Error);
+    }
+
+    #[tokio::test]
+    async fn dropped_set_future_keeps_previous_provider() {
+        let registry = ProviderRegistry::default();
+        registry
+            .set_named("a", ready_provider("old"))
+            .await
+            .unwrap();
+
+        let (provider, started, _release) = slow_provider("never");
+        let task = tokio::spawn({
+            let registry = registry.clone();
+            async move { registry.set_named("a", provider).await }
+        });
+        started.await.unwrap();
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+
+        let provider = registry.get_named("a").await.unwrap();
+        assert_eq!(provider.get().metadata().name, "old");
         assert_eq!(provider.status(), ProviderStatus::Ready);
     }
 
