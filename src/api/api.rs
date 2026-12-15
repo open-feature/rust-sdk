@@ -104,11 +104,14 @@ impl OpenFeature {
         )
     }
 
-    /// Drops all the registered providers and restores the no-op default provider.
+    /// Drops all the registered providers and restores the no-op default provider, and removes
+    /// the global hooks and evaluation context.
     ///
     /// Clients created before the shutdown keep working and resolve flags with the no-op provider.
     pub async fn shutdown(&mut self) {
         self.provider_registry.clear().await;
+        self.hooks.get_mut().await.clear();
+        *self.evaluation_context.get_mut().await = EvaluationContext::default();
     }
 }
 
@@ -119,7 +122,7 @@ mod tests {
     use super::*;
     use crate::{
         provider::{MockFeatureProvider, NoOpProvider, ResolutionDetails},
-        EvaluationContextFieldValue, EvaluationErrorCode,
+        EvaluationContextFieldValue, EvaluationErrorCode, MockHook,
     };
     use mockall::predicate;
     use spec::spec;
@@ -390,6 +393,48 @@ mod tests {
         api.shutdown().await;
         api.shutdown().await;
         assert_eq!(api.provider_metadata().await.name, "No-op Provider");
+    }
+
+    #[spec(
+        number = "1.6.2",
+        text = "The API's shutdown function MUST reset all state of the API, removing all hooks, event handlers, evaluation context, transaction context propagators, and providers."
+    )]
+    #[tokio::test]
+    async fn shutdown_resets_hooks_and_evaluation_context() {
+        let mut api = OpenFeature::default();
+
+        let mut hook = MockHook::new();
+        hook.expect_before().never();
+        hook.expect_after().never();
+        hook.expect_error().never();
+        hook.expect_finally().never();
+        api.add_hook(hook).await;
+        api.set_evaluation_context(
+            EvaluationContext::default()
+                .with_targeting_key("user")
+                .with_custom_field("key", "value"),
+        )
+        .await;
+
+        api.shutdown().await;
+
+        // The provider sees an empty context, and the removed hook is not called.
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider
+            .expect_resolve_int_value()
+            .withf(|_, context| *context == EvaluationContext::default())
+            .return_const(Ok(ResolutionDetails::new(100)));
+        api.set_provider(provider).await;
+
+        assert_eq!(
+            api.create_client().get_int_value("key", None, None).await,
+            Ok(100)
+        );
     }
 
     #[spec(
