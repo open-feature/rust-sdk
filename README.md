@@ -183,10 +183,10 @@ let mut api = OpenFeature::singleton_mut().await;
 api.set_provider(NoOpProvider::default()).await;
 ```
 
-To find out whether the provider initialized, use `set_provider_and_wait`. It returns the error from the provider's `initialize` function, if any. The provider is set either way.
+To find out whether the provider initialized, use `set_provider_and_wait`. It returns the error from the provider's `initialize` function, if any. Either way, the provider is set and the error is logged at warn level.
 
 ```rust
-if let Err(error) = api.set_provider_and_wait(NoOpProvider::default()).await {
+if let Err(error) = api.set_provider_and_wait(my_provider).await {
     eprintln!("The provider is not ready: {error}");
 }
 ```
@@ -396,6 +396,7 @@ api.shutdown().await;
 To develop a provider, you need to create a new project and include the OpenFeature SDK as a dependency.
 This can be a new repository or included in [the existing contrib repository](https://github.com/open-feature/rust-sdk-contrib) available under the OpenFeature organization.
 You’ll then need to write the provider by implementing the `FeatureProvider` interface exported by the OpenFeature SDK.
+If your provider needs to load configuration or connect before it can evaluate flags, do that in `initialize`, and return a `ProviderError` when it fails.
 
 Check the source of [`NoOpProvider`](https://github.com/open-feature/rust-sdk/blob/main/src/provider/no_op_provider.rs) for an example.
 

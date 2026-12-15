@@ -52,8 +52,9 @@ impl OpenFeature {
     /// Set the default provider.
     ///
     /// The provider's `initialize` function runs first, and the current default provider keeps
-    /// serving evaluations until it returns. If initialization fails, the provider is still set,
-    /// with an ERROR status. Use [`Self::set_provider_and_wait`] to get the initialization error.
+    /// serving evaluations until it returns. This function returns after `initialize` returns. If
+    /// initialization fails, the provider is still set, with an ERROR status, and the error is
+    /// logged at warn level. Use [`Self::set_provider_and_wait`] to get the initialization error.
     pub async fn set_provider<T: FeatureProvider>(&mut self, provider: T) {
         let _ = self.provider_registry.set_default(provider).await;
     }
@@ -61,7 +62,7 @@ impl OpenFeature {
     /// Set the default provider and return the result of its `initialize` function.
     ///
     /// The provider is set whatever the result, with a READY status on success and an ERROR status
-    /// on failure.
+    /// on failure. If this future is dropped before `initialize` returns, the provider is not set.
     pub async fn set_provider_and_wait<T: FeatureProvider>(
         &mut self,
         provider: T,
@@ -113,6 +114,9 @@ impl OpenFeature {
     }
 
     /// Return the status of the default (unnamed) provider.
+    ///
+    /// Until the SDK supports provider events, this is the status recorded from the result of the
+    /// provider's last `initialize` call.
     pub async fn provider_status(&self) -> ProviderStatus {
         self.provider_registry.get_default().await.status()
     }

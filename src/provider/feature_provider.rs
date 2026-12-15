@@ -28,12 +28,14 @@ pub trait FeatureProvider: Send + Sync + 'static {
     /// context as an argument and performs initialization logic relevant to the provider.
     ///
     /// If initialization fails to render the provider ready to evaluate flags, return a
-    /// [`ProviderError`]. The SDK records the provider's status from the result: READY when
-    /// `initialize` returns `Ok`, ERROR when it returns `Err`.
+    /// [`ProviderError`]. Until the SDK supports provider events, it records the provider's status
+    /// from the result: READY when `initialize` returns `Ok`, ERROR when it returns `Err`.
     ///
     /// The SDK calls `initialize` before the provider replaces the previously registered one, and
     /// without holding the provider registry lock, so evaluations keep using the previous provider
-    /// until `initialize` returns.
+    /// until `initialize` returns. A provider set through [`crate::OpenFeature::singleton_mut`] is
+    /// initialized while that lock is held, so `initialize` must not call
+    /// [`crate::OpenFeature::singleton`] or [`crate::OpenFeature::singleton_mut`].
     ///
     /// The provider SHOULD indicate an error if flag resolution is attempted before the provider
     /// is ready.
@@ -46,6 +48,9 @@ pub trait FeatureProvider: Send + Sync + 'static {
     /// provider, with possible values NOT_READY, READY, or ERROR.
     ///
     /// Providers without this field can be assumed to be ready immediately.
+    ///
+    /// The SDK does not read this value. It reports the status it recorded from `initialize`; see
+    /// [`crate::OpenFeature::provider_status`].
     fn status(&self) -> ProviderStatus {
         ProviderStatus::Ready
     }
