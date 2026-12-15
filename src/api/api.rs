@@ -119,7 +119,7 @@ mod tests {
     use super::*;
     use crate::{
         provider::{MockFeatureProvider, NoOpProvider, ResolutionDetails},
-        EvaluationContextFieldValue,
+        EvaluationContextFieldValue, EvaluationErrorCode,
     };
     use mockall::predicate;
     use spec::spec;
@@ -360,15 +360,36 @@ mod tests {
         api.shutdown().await;
 
         // Evaluations fall back to the no-op provider instead of panicking.
-        assert!(client.get_int_value("key", None, None).await.is_err());
-        assert!(named_client.get_int_value("key", None, None).await.is_err());
-        assert!(api
-            .create_client()
-            .get_int_value("key", None, None)
-            .await
-            .is_err());
+        for client in [&client, &named_client, &api.create_client()] {
+            assert_eq!(
+                client
+                    .get_int_value("key", None, None)
+                    .await
+                    .unwrap_err()
+                    .code,
+                EvaluationErrorCode::ProviderNotReady
+            );
+        }
         assert_eq!(api.provider_metadata().await.name, "No-op Provider");
         assert!(api.named_provider_metadata("named").await.is_none());
+
+        // A provider registered after the shutdown replaces the no-op default.
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider
+            .expect_resolve_int_value()
+            .return_const(Ok(ResolutionDetails::new(200)));
+        api.set_provider(provider).await;
+        assert_eq!(client.get_int_value("key", None, None).await, Ok(200));
+
+        // Shutting down again is safe.
+        api.shutdown().await;
+        api.shutdown().await;
+        assert_eq!(api.provider_metadata().await.name, "No-op Provider");
     }
 
     #[spec(
