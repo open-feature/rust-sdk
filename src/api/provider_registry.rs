@@ -47,9 +47,16 @@ impl ProviderRegistry {
         let context = self.global_evaluation_context.get().await.clone();
         let result = provider.initialize(&context).await;
 
-        let status = match result {
+        // Until the SDK supports provider events, the status is inferred from `initialize`.
+        let status = match &result {
             Ok(()) => ProviderStatus::Ready,
-            Err(_) => ProviderStatus::Error,
+            Err(error) => {
+                log::warn!(
+                    "Provider \"{}\" failed to initialize: {error}",
+                    provider.metadata().name
+                );
+                ProviderStatus::Error
+            }
         };
 
         self.providers.write().await.insert(
@@ -219,5 +226,57 @@ mod tests {
         let provider = registry.get_default().await;
         assert_eq!(provider.get().metadata().name, "slow");
         assert_eq!(provider.status(), ProviderStatus::Ready);
+    }
+
+    /// A logger that keeps every record, so tests can check what the SDK logged.
+    struct CapturingLogger(std::sync::Mutex<Vec<(log::Level, String)>>);
+
+    impl log::Log for CapturingLogger {
+        fn enabled(&self, _metadata: &log::Metadata) -> bool {
+            true
+        }
+
+        fn log(&self, record: &log::Record) {
+            self.0
+                .lock()
+                .unwrap()
+                .push((record.level(), record.args().to_string()));
+        }
+
+        fn flush(&self) {}
+    }
+
+    fn capturing_logger() -> &'static CapturingLogger {
+        static LOGGER: std::sync::OnceLock<CapturingLogger> = std::sync::OnceLock::new();
+        let logger = LOGGER.get_or_init(|| CapturingLogger(std::sync::Mutex::new(Vec::new())));
+        if log::set_logger(logger).is_ok() {
+            log::set_max_level(log::LevelFilter::Trace);
+        }
+        logger
+    }
+
+    #[tokio::test]
+    async fn initialization_error_is_logged() {
+        let logger = capturing_logger();
+
+        let mut provider = crate::provider::MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {
+            Err(ProviderError::builder()
+                .code(crate::EvaluationErrorCode::ProviderNotReady)
+                .message("connection refused")
+                .build())
+        });
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::new("failing"));
+
+        let registry = ProviderRegistry::default();
+        assert!(registry.set_named("logged", provider).await.is_err());
+
+        assert!(logger.0.lock().unwrap().contains(&(
+            log::Level::Warn,
+            "Provider \"failing\" failed to initialize: PROVIDER_NOT_READY: connection refused"
+                .to_string()
+        )));
     }
 }
