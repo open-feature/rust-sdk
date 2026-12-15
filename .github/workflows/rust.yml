@@ -36,6 +36,9 @@ jobs:
       - name: Run tests
         run: cargo test --verbose
 
+      - name: Run tests with serde_json
+        run: cargo test --verbose --features serde_json
+
   lint:
     runs-on: ubuntu-latest
 
