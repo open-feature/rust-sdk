@@ -1,8 +1,8 @@
 //! Adapters between the step definitions in `main.rs` and the SDK's API.
 //!
-//! Where the SDK has no API for something a scenario checks, the adapter here returns `None` or
-//! the closest available behavior, and the step fails with a message that names the gap. Each
-//! gap closes by changing only this file.
+//! Where the SDK has no API for something a scenario checks, the adapter returns `None` or an
+//! error, and the step fails with a message that names the missing API. Each function says
+//! which API it stands in for.
 
 use open_feature::{
     provider::{FeatureProvider, ProviderMetadata, ResolutionDetails},
@@ -205,11 +205,7 @@ pub async fn register(api: &mut OpenFeature, domain: &str, provider: Conformance
 
 /// The status of the provider the client uses, if the SDK exposes one. Neither `OpenFeature` nor
 /// `Client` has a provider status accessor.
-pub async fn provider_status(
-    _api: &OpenFeature,
-    _client: &Client,
-    _domain: &str,
-) -> Option<String> {
+pub async fn provider_status(_client: &Client) -> Option<String> {
     None
 }
 

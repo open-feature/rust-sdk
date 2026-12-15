@@ -67,10 +67,10 @@ pub struct InMemoryFlags {
 
 impl InMemoryFlags {
     pub fn load() -> Self {
-        let path = concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/tests/conformance/features/test-flags.json"
-        );
+        let dir = std::env::var("CONFORMANCE_FEATURES").unwrap_or_else(|_| {
+            concat!(env!("CARGO_MANIFEST_DIR"), "/tests/conformance/features").to_string()
+        });
+        let path = std::path::Path::new(&dir).join("test-flags.json");
         let json: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap();
         let flags = json
@@ -189,10 +189,11 @@ fn to_metadata(map: &serde_json::Map<String, serde_json::Value>) -> FlagMetadata
     metadata
 }
 
-/// Evaluate a CEL expression over the context. `None` when the expression fails, for example
-/// because it reads an attribute the context does not have.
+/// Evaluate a CEL expression over the context. `None` when the expression fails at runtime, for
+/// example because it reads an attribute the context does not have.
 fn evaluate_cel(expression: &str, context: &EvaluationContext) -> Option<String> {
-    let program = cel_interpreter::Program::compile(expression).ok()?;
+    let program = cel_interpreter::Program::compile(expression)
+        .unwrap_or_else(|e| panic!("invalid CEL in test-flags.json: {expression}: {e}"));
     let mut cel = cel_interpreter::Context::default();
     if let Some(key) = &context.targeting_key {
         cel.add_variable_from_value("targetingKey", key.clone());

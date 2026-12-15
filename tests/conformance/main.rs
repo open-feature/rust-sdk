@@ -2,7 +2,7 @@
 //! open-feature/spec at the commit in `SPEC_COMMIT`) against this crate.
 //!
 //! The deprecated `evaluation.feature` is not included. Where the SDK lacks an API a scenario
-//! needs, the adapter in `compat.rs` says so.
+//! needs, the step fails with a message that names it. Most of these gaps sit in `compat.rs`.
 
 mod compat;
 mod provider;
@@ -252,19 +252,13 @@ impl OfWorld {
     }
 }
 
-/// Gherkin examples escape quotes inside quoted values.
-fn unescape(text: &str) -> String {
-    text.replace("\\\"", "\"")
-}
-
 fn parse_typed(flag_type: FlagType, text: &str) -> serde_json::Value {
-    let text = unescape(text);
     match flag_type {
         FlagType::Boolean => text.parse::<bool>().unwrap().into(),
         FlagType::Integer => text.parse::<i64>().unwrap().into(),
         FlagType::Float => text.parse::<f64>().unwrap().into(),
         FlagType::String => text.into(),
-        FlagType::Object => serde_json::from_str(&text).unwrap(),
+        FlagType::Object => serde_json::from_str(text).unwrap(),
     }
 }
 
@@ -302,7 +296,7 @@ async fn provider_in_state(world: &mut OfWorld, state: String) {
 
 #[then(regex = r#"^the provider status should be "(.*)"$"#)]
 async fn provider_status(world: &mut OfWorld, expected: String) {
-    let status = compat::provider_status(&world.api, world.client.as_ref().unwrap(), &world.domain)
+    let status = compat::provider_status(world.client.as_ref().unwrap())
         .await
         .expect("the SDK has no provider status accessor");
     assert_eq!(status, expected);
@@ -513,14 +507,13 @@ async fn hook_details(world: &mut OfWorld, stages: String, step: &Step) {
         let details = world.hook.details.lock().unwrap().get(stage).cloned();
         let details = details.unwrap_or_else(|| panic!("{stage} hook got no details"));
         for row in table.rows.iter().skip(1) {
-            let (kind, key, expected) = (&row[0], &row[1], &row[2]);
+            let (key, expected) = (&row[1], &row[2]);
             let expected = (expected != "null").then(|| expected.clone());
             let actual = match key.as_str() {
                 "flag_key" => Some(details.flag_key.clone()),
-                "value" => Some(match (&details.value, kind.as_str()) {
-                    (Value::Bool(v), _) => v.to_string(),
-                    (Value::String(v), _) => v.clone(),
-                    (other, _) => format!("{other:?}"),
+                "value" => Some(match compat::value_to_json(&details.value) {
+                    serde_json::Value::String(v) => v,
+                    other => other.to_string(),
                 }),
                 "variant" => details.variant.clone(),
                 "reason" => details.reason.as_ref().map(ToString::to_string),
@@ -634,7 +627,8 @@ async fn main() {
     });
 
     // The `gherkin` crate rejects `\"` inside table cells, which the spec's files use for JSON
-    // values; the reference parser keeps unknown escapes as-is. Parse a copy without them.
+    // values; the reference parser keeps unknown escapes as-is. Parse a copy with every `\"`
+    // replaced by `"`. The spec's files use `\"` only in table cells.
     let features = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("conformance-features");
     let _ = std::fs::remove_dir_all(&features);
     std::fs::create_dir_all(&features).unwrap();
