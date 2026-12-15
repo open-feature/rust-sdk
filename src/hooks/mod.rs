@@ -88,7 +88,10 @@ impl Deref for HookWrapper {
 /// Arbitrary values the application passes to the hooks of one flag evaluation, through
 /// [`EvaluationOptions`](crate::EvaluationOptions).
 ///
-/// Hooks receive the hints by shared reference, so they cannot change them.
+/// Hooks receive the hints by shared reference, so they cannot change them. A hook receives
+/// `None` when the evaluation was called without `EvaluationOptions`.
+///
+/// [`Value`] has no datetime variant, so pass a datetime as an RFC 3339 string.
 ///
 /// ```
 /// use open_feature::{EvaluationOptions, HookHints};
@@ -124,8 +127,8 @@ impl HookHints {
     }
 
     /// Iterate over the hints, in no particular order.
-    pub fn iter(&self) -> impl Iterator<Item = (&String, &Value)> {
-        self.hints.iter()
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &Value)> {
+        self.hints.iter().map(|(key, value)| (key.as_str(), value))
     }
 
     /// Return the number of hints.
@@ -334,8 +337,8 @@ mod tests {
         );
         assert_eq!(hints.get("missing"), None);
 
-        let mut keys: Vec<&String> = hints.iter().map(|(key, _)| key).collect();
-        keys.sort();
+        let mut keys: Vec<&str> = hints.iter().map(|(key, _)| key).collect();
+        keys.sort_unstable();
         assert_eq!(keys, vec!["bool", "int", "string", "struct"]);
 
         let from_map = HookHints::from(HashMap::from([("bool".to_string(), Value::Bool(true))]));

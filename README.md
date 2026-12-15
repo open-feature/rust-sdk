@@ -239,6 +239,22 @@ To run the example, execute the following command:
 cargo run --example hooks
 ```
 
+#### Hook hints
+
+Hook hints pass extra values from the flag evaluation call to every hook that runs for that evaluation.
+Hooks can read them but can't change them.
+
+```rust
+let hints = HookHints::default().with_hint("request_id", "abc-123");
+let eval = EvaluationOptions::new(Vec::new(), hints);
+client.get_int_value("key", None, Some(&eval)).await;
+
+// In a hook stage:
+if let Some(request_id) = hints.and_then(|hints| hints.get("request_id")) {
+    log::info!("Evaluating {} for request {:?}", context.flag_key, request_id);
+}
+```
+
 #### Hook data
 
 A hook can carry state across its own stages within a single evaluation via `context.data`.
