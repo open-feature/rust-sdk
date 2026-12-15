@@ -45,8 +45,8 @@ pub enum EvaluationErrorCode {
     /// The error was for a reason not enumerated above.
     ///
     /// The code renders as `GENERAL`, like the other codes, whatever the payload. Put the
-    /// human-readable reason in [`EvaluationError::message`], which hooks and evaluation details
-    /// report next to the code.
+    /// human-readable reason in [`EvaluationError::message`]. The payload is only visible by
+    /// matching on this variant or through `Debug`.
     General(String),
 }
 
@@ -95,13 +95,10 @@ mod tests {
     }
 
     #[test]
-    fn general_error_keeps_message_in_evaluation_error() {
-        let error = EvaluationError::builder()
-            .code(EvaluationErrorCode::General("connection reset".to_string()))
-            .message("connection reset")
-            .build();
+    fn general_payload_is_not_rendered_but_stays_accessible() {
+        let code = EvaluationErrorCode::General("connection reset".to_string());
 
-        assert_eq!(error.code.to_string(), "GENERAL");
-        assert_eq!(error.message.as_deref(), Some("connection reset"));
+        assert_eq!(code.to_string(), "GENERAL");
+        assert!(matches!(&code, EvaluationErrorCode::General(m) if m == "connection reset"));
     }
 }
