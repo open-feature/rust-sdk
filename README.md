@@ -139,7 +139,7 @@ async fn extended_example() {
 
 It is possible to extract a struct from the provider. Internally, this SDK defines a type `StructValue` to store any structure value. The `client.get_struct_value()` functions takes a type parameter `T` and a default value of type `T`. It will try to parse `StructValue` resolved by the provider to `T`, as long as `T` implements trait `TryFrom<StructValue>` (and `TryInto<StructValue> + Clone`, so the default value can be passed to the provider and the hooks as a `StructValue`).
 
-You can pass in a type that satisfies these trait bounds. When the conversion fails, the supplied default value is returned, and the evaluation details carry the error code `TypeMismatch`.
+You can pass in a type that satisfies these trait bounds. When the conversion fails, the supplied default value is returned, and the evaluation details carry the error code `TYPE_MISMATCH`.
 
 ### API Reference
 
@@ -206,7 +206,7 @@ client.set_evaluation_context(client_evaluation_context);
 // Pass evaluation context in evaluation functions.
 // This one will overwrite the global evaluation context and 
 // the client level one.
-client.get_int_value("flag", 0, Some(&evaluation_context), None);
+client.get_int_value("flag", 0, Some(&evaluation_context), None).await;
 ```
 
 ### Hooks

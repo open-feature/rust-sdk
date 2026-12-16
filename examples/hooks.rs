@@ -52,7 +52,7 @@ impl FeatureProvider for DummyProvider {
     async fn resolve_string_value(
         &self,
         _flag_key: &str,
-        _default_value: String,
+        _default_value: &str,
         _evaluation_context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<String>> {
         unimplemented!()
@@ -61,7 +61,7 @@ impl FeatureProvider for DummyProvider {
     async fn resolve_struct_value(
         &self,
         _flag_key: &str,
-        _default_value: StructValue,
+        _default_value: &StructValue,
         _evaluation_context: &EvaluationContext,
     ) -> Result<ResolutionDetails<StructValue>, EvaluationError> {
         unimplemented!()

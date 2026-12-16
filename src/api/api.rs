@@ -469,8 +469,6 @@ mod tests {
                 EvaluationContextFieldValue::new_struct(MyStruct::default()),
             );
 
-        // This function returns the flag value directly. If the evaluation fails, the
-        // supplied default value is returned instead.
         let is_feature_enabled = client
             .get_bool_value("SomeFlagEnabled", true, Some(&evaluation_context), None)
             .await;

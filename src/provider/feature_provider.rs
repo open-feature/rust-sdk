@@ -57,11 +57,13 @@ pub trait FeatureProvider: Send + Sync + 'static {
 
     /// Resolve given `flag_key` as a bool value.
     ///
-    /// The `default_value` is the value supplied by the application author for this evaluation.
-    /// A provider that has no value for the flag (for example, the flag is not configured)
-    /// SHOULD return it (with reason `DEFAULT`); this is a normal fallback.
-    /// In cases of abnormal execution (for example, a network failure), the provider MUST
-    /// return an error with an associated error code instead (spec 2.2.7).
+    /// `default_value` is the value supplied by the application author for this evaluation.
+    /// A provider MAY return it when that is the correct normal result, for example a flag
+    /// that exists but has no default variant (reason `DEFAULT`).
+    /// If the flag does not exist, the provider MUST return an error with
+    /// `EvaluationErrorCode::FlagNotFound` instead of returning `default_value`.
+    /// For other abnormal execution, the provider MUST return an error with the matching
+    /// error code (spec 2.2.7). The client then returns `default_value` to the caller.
     async fn resolve_bool_value(
         &self,
         flag_key: &str,
@@ -71,11 +73,13 @@ pub trait FeatureProvider: Send + Sync + 'static {
 
     /// Resolve given `flag_key` as an i64 value.
     ///
-    /// The `default_value` is the value supplied by the application author for this evaluation.
-    /// A provider that has no value for the flag (for example, the flag is not configured)
-    /// SHOULD return it (with reason `DEFAULT`); this is a normal fallback.
-    /// In cases of abnormal execution (for example, a network failure), the provider MUST
-    /// return an error with an associated error code instead (spec 2.2.7).
+    /// `default_value` is the value supplied by the application author for this evaluation.
+    /// A provider MAY return it when that is the correct normal result, for example a flag
+    /// that exists but has no default variant (reason `DEFAULT`).
+    /// If the flag does not exist, the provider MUST return an error with
+    /// `EvaluationErrorCode::FlagNotFound` instead of returning `default_value`.
+    /// For other abnormal execution, the provider MUST return an error with the matching
+    /// error code (spec 2.2.7). The client then returns `default_value` to the caller.
     async fn resolve_int_value(
         &self,
         flag_key: &str,
@@ -85,11 +89,13 @@ pub trait FeatureProvider: Send + Sync + 'static {
 
     /// Resolve given `flag_key` as a f64 value.
     ///
-    /// The `default_value` is the value supplied by the application author for this evaluation.
-    /// A provider that has no value for the flag (for example, the flag is not configured)
-    /// SHOULD return it (with reason `DEFAULT`); this is a normal fallback.
-    /// In cases of abnormal execution (for example, a network failure), the provider MUST
-    /// return an error with an associated error code instead (spec 2.2.7).
+    /// `default_value` is the value supplied by the application author for this evaluation.
+    /// A provider MAY return it when that is the correct normal result, for example a flag
+    /// that exists but has no default variant (reason `DEFAULT`).
+    /// If the flag does not exist, the provider MUST return an error with
+    /// `EvaluationErrorCode::FlagNotFound` instead of returning `default_value`.
+    /// For other abnormal execution, the provider MUST return an error with the matching
+    /// error code (spec 2.2.7). The client then returns `default_value` to the caller.
     async fn resolve_float_value(
         &self,
         flag_key: &str,
@@ -99,29 +105,33 @@ pub trait FeatureProvider: Send + Sync + 'static {
 
     /// Resolve given `flag_key` as a string value.
     ///
-    /// The `default_value` is the value supplied by the application author for this evaluation.
-    /// A provider that has no value for the flag (for example, the flag is not configured)
-    /// SHOULD return it (with reason `DEFAULT`); this is a normal fallback.
-    /// In cases of abnormal execution (for example, a network failure), the provider MUST
-    /// return an error with an associated error code instead (spec 2.2.7).
+    /// `default_value` is the value supplied by the application author for this evaluation.
+    /// A provider MAY return it when that is the correct normal result, for example a flag
+    /// that exists but has no default variant (reason `DEFAULT`).
+    /// If the flag does not exist, the provider MUST return an error with
+    /// `EvaluationErrorCode::FlagNotFound` instead of returning `default_value`.
+    /// For other abnormal execution, the provider MUST return an error with the matching
+    /// error code (spec 2.2.7). The client then returns `default_value` to the caller.
     async fn resolve_string_value(
         &self,
         flag_key: &str,
-        default_value: String,
+        default_value: &str,
         evaluation_context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<String>>;
 
     /// Resolve given `flag_key` as a struct value.
     ///
-    /// The `default_value` is the value supplied by the application author for this evaluation.
-    /// A provider that has no value for the flag (for example, the flag is not configured)
-    /// SHOULD return it (with reason `DEFAULT`); this is a normal fallback.
-    /// In cases of abnormal execution (for example, a network failure), the provider MUST
-    /// return an error with an associated error code instead (spec 2.2.7).
+    /// `default_value` is the value supplied by the application author for this evaluation.
+    /// A provider MAY return it when that is the correct normal result, for example a flag
+    /// that exists but has no default variant (reason `DEFAULT`).
+    /// If the flag does not exist, the provider MUST return an error with
+    /// `EvaluationErrorCode::FlagNotFound` instead of returning `default_value`.
+    /// For other abnormal execution, the provider MUST return an error with the matching
+    /// error code (spec 2.2.7). The client then returns `default_value` to the caller.
     async fn resolve_struct_value(
         &self,
         flag_key: &str,
-        default_value: StructValue,
+        default_value: &StructValue,
         evaluation_context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<StructValue>>;
 }

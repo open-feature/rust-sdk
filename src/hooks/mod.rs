@@ -986,7 +986,6 @@ mod tests {
     )]
     #[tokio::test]
     async fn before_hook_error_returns_default_value() {
-        // If an error occurs in the before hooks, the default value MUST be returned.
         let mut mock_hook = MockHook::new();
 
         let mut api = OpenFeature::default();
@@ -1009,7 +1008,6 @@ mod tests {
 
         let client = client.with_hook(mock_hook);
 
-        // The default is `true`, which a `T::default()` fallback could never produce.
         let result = client.get_bool_value("flag", true, None, None).await;
 
         assert!(result);
