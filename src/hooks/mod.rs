@@ -8,6 +8,9 @@ use crate::{
 mod data;
 pub use data::HookData;
 
+mod hint_value;
+pub use hint_value::HookHintValue;
+
 mod logging;
 pub use logging::LoggingHook;
 
@@ -89,45 +92,46 @@ impl Deref for HookWrapper {
 /// [`EvaluationOptions`](crate::EvaluationOptions).
 ///
 /// Hooks receive the hints by shared reference, so they cannot change them. A hook receives
-/// `None` when the evaluation was called without `EvaluationOptions`.
-///
-/// [`Value`] has no datetime variant, so pass a datetime as an RFC 3339 string.
+/// `None` when the evaluation was called without `EvaluationOptions`, and empty hints when the
+/// options carry no hints.
 ///
 /// ```
-/// use open_feature::{EvaluationOptions, HookHints};
+/// use open_feature::{EvaluationOptions, HookHintValue, HookHints};
+/// use time::OffsetDateTime;
 ///
 /// let hints = HookHints::default()
 ///     .with_hint("request_id", "abc-123")
-///     .with_hint("sampled", true);
+///     .with_hint("sampled", true)
+///     .with_hint("deadline", OffsetDateTime::UNIX_EPOCH);
 /// let options = EvaluationOptions::new(Vec::new(), hints);
 ///
-/// assert_eq!(options.hints.get("sampled"), Some(&true.into()));
+/// assert_eq!(options.hints.get("sampled"), Some(&HookHintValue::Bool(true)));
 /// ```
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct HookHints {
-    hints: HashMap<String, Value>,
+    hints: HashMap<String, HookHintValue>,
 }
 
 impl HookHints {
     /// Create hook hints from a map of values.
-    pub fn new(hints: HashMap<String, Value>) -> Self {
+    pub fn new(hints: HashMap<String, HookHintValue>) -> Self {
         Self { hints }
     }
 
     /// Return the hints with `value` set for `key`, replacing any previous value.
     #[must_use]
-    pub fn with_hint(mut self, key: impl Into<String>, value: impl Into<Value>) -> Self {
+    pub fn with_hint(mut self, key: impl Into<String>, value: impl Into<HookHintValue>) -> Self {
         self.hints.insert(key.into(), value.into());
         self
     }
 
     /// Return the value of the hint named `key`, if any.
-    pub fn get(&self, key: &str) -> Option<&Value> {
+    pub fn get(&self, key: &str) -> Option<&HookHintValue> {
         self.hints.get(key)
     }
 
     /// Iterate over the hints, in no particular order.
-    pub fn iter(&self) -> impl Iterator<Item = (&str, &Value)> {
+    pub fn iter(&self) -> impl Iterator<Item = (&str, &HookHintValue)> {
         self.hints.iter().map(|(key, value)| (key.as_str(), value))
     }
 
@@ -142,8 +146,8 @@ impl HookHints {
     }
 }
 
-impl From<HashMap<String, Value>> for HookHints {
-    fn from(hints: HashMap<String, Value>) -> Self {
+impl From<HashMap<String, HookHintValue>> for HookHints {
+    fn from(hints: HashMap<String, HookHintValue>) -> Self {
         Self::new(hints)
     }
 }
@@ -216,6 +220,7 @@ impl std::fmt::Debug for HookContext<'_> {
 mod tests {
 
     use spec::spec;
+    use time::OffsetDateTime;
 
     use crate::{
         provider::{MockFeatureProvider, ResolutionDetails},
@@ -292,31 +297,26 @@ mod tests {
     )]
     #[test]
     fn hook_hints() {
-        let mut hints = HookHints::default();
-        hints.hints.insert("key".to_string(), Value::Bool(true));
-        hints
-            .hints
-            .insert("key2".to_string(), Value::String("value".to_string()));
-        hints.hints.insert("key3".to_string(), Value::Int(42));
-        hints.hints.insert("key4".to_string(), Value::Float(3.14));
-        hints.hints.insert("key5".to_string(), Value::Array(vec![]));
-        hints
-            .hints
-            .insert("key6".to_string(), Value::Struct(StructValue::default()));
+        let now = OffsetDateTime::now_utc();
+        let structure = StructValue::default().with_field("nested", true);
+        let hints = HookHints::default()
+            .with_hint("bool", true)
+            .with_hint("string", "value")
+            .with_hint("int", 42)
+            .with_hint("float", 0.5)
+            .with_hint("datetime", now)
+            .with_hint("struct", structure.clone());
 
-        assert_eq!(hints.hints.len(), 6);
-        assert_eq!(hints.hints.get("key"), Some(&Value::Bool(true)));
+        assert_eq!(hints.len(), 6);
+        assert_eq!(hints.get("bool"), Some(&HookHintValue::Bool(true)));
         assert_eq!(
-            hints.hints.get("key2"),
-            Some(&Value::String("value".to_string()))
+            hints.get("string"),
+            Some(&HookHintValue::String("value".to_string()))
         );
-        assert_eq!(hints.hints.get("key3"), Some(&Value::Int(42)));
-        assert_eq!(hints.hints.get("key4"), Some(&Value::Float(3.14)));
-        assert_eq!(hints.hints.get("key5"), Some(&Value::Array(vec![])));
-        assert_eq!(
-            hints.hints.get("key6"),
-            Some(&Value::Struct(StructValue::default()))
-        );
+        assert_eq!(hints.get("int"), Some(&HookHintValue::Int(42)));
+        assert_eq!(hints.get("float"), Some(&HookHintValue::Float(0.5)));
+        assert_eq!(hints.get("datetime"), Some(&HookHintValue::DateTime(now)));
+        assert_eq!(hints.get("struct"), Some(&HookHintValue::Struct(structure)));
     }
 
     #[test]
@@ -330,10 +330,10 @@ mod tests {
 
         assert_eq!(hints.len(), 4);
         assert!(!hints.is_empty());
-        assert_eq!(hints.get("int"), Some(&Value::Int(43)));
+        assert_eq!(hints.get("int"), Some(&HookHintValue::Int(43)));
         assert_eq!(
             hints.get("string"),
-            Some(&Value::String("value".to_string()))
+            Some(&HookHintValue::String("value".to_string()))
         );
         assert_eq!(hints.get("missing"), None);
 
@@ -341,9 +341,12 @@ mod tests {
         keys.sort_unstable();
         assert_eq!(keys, vec!["bool", "int", "string", "struct"]);
 
-        let from_map = HookHints::from(HashMap::from([("bool".to_string(), Value::Bool(true))]));
+        let from_map = HookHints::from(HashMap::from([(
+            "bool".to_string(),
+            HookHintValue::Bool(true),
+        )]));
         assert_eq!(from_map.len(), 1);
-        assert_eq!(from_map.get("bool"), Some(&Value::Bool(true)));
+        assert_eq!(from_map.get("bool"), Some(&HookHintValue::Bool(true)));
         assert_eq!(
             from_map,
             HookHints::new(HashMap::from([("bool".to_string(), true.into())]))
@@ -351,65 +354,23 @@ mod tests {
         assert!(HookHints::default().is_empty());
     }
 
-    #[tokio::test]
-    async fn hook_receives_hints_from_evaluation_options() {
-        let mut provider = MockFeatureProvider::default();
-        provider.expect_hooks().return_const(vec![]);
-        provider.expect_initialize().return_const(());
-        provider
-            .expect_metadata()
-            .return_const(ProviderMetadata::default());
-        provider
-            .expect_resolve_bool_value()
-            .return_const(Ok(ResolutionDetails::new(true)));
-
-        let mut api = OpenFeature::default();
-        api.set_provider(provider).await;
-        let client = api.create_client();
-
-        let expected = HookHints::default().with_hint("request_id", "abc-123");
-        let mut hook = MockHook::new();
-        let before = expected.clone();
-        hook.expect_before()
-            .withf(move |_, hints| *hints == Some(&before))
-            .once()
-            .returning(|_, _| Ok(None));
-        let after = expected.clone();
-        hook.expect_after()
-            .withf(move |_, _, hints| *hints == Some(&after))
-            .once()
-            .returning(|_, _, _| Ok(()));
-        hook.expect_error().never();
-        let finally = expected.clone();
-        hook.expect_finally()
-            .withf(move |_, _, hints| *hints == Some(&finally))
-            .once()
-            .return_const(());
-
-        let options = EvaluationOptions::new(Vec::new(), expected).with_hook(hook);
-        assert_eq!(
-            client.get_bool_value("flag", None, Some(&options)).await,
-            Ok(true)
-        );
-    }
-
     /// A hook that expects `expected` in every stage of a successful evaluation.
-    fn hook_expecting_hints(expected: &HookHints) -> MockHook {
+    fn hook_expecting_hints(expected: Option<&HookHints>) -> MockHook {
         let mut hook = MockHook::new();
-        let before = expected.clone();
+        let before = expected.cloned();
         hook.expect_before()
-            .withf(move |_, hints| *hints == Some(&before))
+            .withf(move |_, hints| *hints == before.as_ref())
             .once()
             .returning(|_, _| Ok(None));
-        let after = expected.clone();
+        let after = expected.cloned();
         hook.expect_after()
-            .withf(move |_, _, hints| *hints == Some(&after))
+            .withf(move |_, _, hints| *hints == after.as_ref())
             .once()
             .returning(|_, _, _| Ok(()));
         hook.expect_error().never();
-        let finally = expected.clone();
+        let finally = expected.cloned();
         hook.expect_finally()
-            .withf(move |_, _, hints| *hints == Some(&finally))
+            .withf(move |_, _, hints| *hints == finally.as_ref())
             .once()
             .return_const(());
         hook
@@ -427,7 +388,9 @@ mod tests {
         let mut provider = MockFeatureProvider::default();
         provider
             .expect_hooks()
-            .return_const(vec![HookWrapper::new(hook_expecting_hints(&expected))]);
+            .return_const(vec![HookWrapper::new(hook_expecting_hints(Some(
+                &expected,
+            )))]);
         provider.expect_initialize().return_const(());
         provider
             .expect_metadata()
@@ -437,14 +400,14 @@ mod tests {
             .return_const(Ok(ResolutionDetails::new(true)));
 
         let mut api = OpenFeature::default();
-        api.add_hook(hook_expecting_hints(&expected)).await;
+        api.add_hook(hook_expecting_hints(Some(&expected))).await;
         api.set_provider(provider).await;
         let client = api
             .create_client()
-            .with_hook(hook_expecting_hints(&expected));
+            .with_hook(hook_expecting_hints(Some(&expected)));
 
         let options = EvaluationOptions::new(Vec::new(), expected.clone())
-            .with_hook(hook_expecting_hints(&expected));
+            .with_hook(hook_expecting_hints(Some(&expected)));
         assert_eq!(
             client.get_bool_value("flag", None, Some(&options)).await,
             Ok(true)
@@ -453,7 +416,7 @@ mod tests {
 
     #[spec(number = "4.5.2", text = "hook hints MUST be passed to each hook.")]
     #[tokio::test]
-    async fn error_and_finally_hooks_receive_hints() {
+    async fn hooks_receive_hints_when_evaluation_fails() {
         enum Failure {
             Before,
             Resolution,
@@ -471,14 +434,27 @@ mod tests {
 
             let expected = HookHints::default().with_hint("request_id", "abc-123");
             let mut hook = MockHook::new();
+            let on_before = expected.clone();
+            let before = hook
+                .expect_before()
+                .withf(move |_, hints| *hints == Some(&on_before))
+                .once();
             match failure {
-                Failure::Before => hook.expect_before().returning(|_, _| error()),
-                _ => hook.expect_before().returning(|_, _| Ok(None)),
+                Failure::Before => before.returning(|_, _| error()),
+                _ => before.returning(|_, _| Ok(None)),
             };
             match failure {
-                Failure::After => hook.expect_after().returning(|_, _, _| error()),
-                _ => hook.expect_after().returning(|_, _, _| Ok(())),
-            };
+                Failure::Before | Failure::Resolution => {
+                    hook.expect_after().never();
+                }
+                Failure::After => {
+                    let on_after = expected.clone();
+                    hook.expect_after()
+                        .withf(move |_, _, hints| *hints == Some(&on_after))
+                        .once()
+                        .returning(|_, _, _| error());
+                }
+            }
             let on_error = expected.clone();
             hook.expect_error()
                 .withf(move |_, _, hints| *hints == Some(&on_error))
@@ -493,6 +469,30 @@ mod tests {
             let options = EvaluationOptions::new(Vec::new(), expected).with_hook(hook);
             let _ = client.get_bool_value("flag", None, Some(&options)).await;
         }
+    }
+
+    #[spec(
+        number = "4.5.1",
+        text = "Flag evaluation options MAY contain hook hints, a map of data to be provided to hook invocations."
+    )]
+    #[tokio::test]
+    async fn hooks_receive_no_hints_without_evaluation_options() {
+        let mut api = OpenFeature::default();
+        api.set_provider(provider_resolving_bool(Ok(ResolutionDetails::new(true))))
+            .await;
+
+        let client = api.create_client().with_hook(hook_expecting_hints(None));
+        assert_eq!(client.get_bool_value("flag", None, None).await, Ok(true));
+
+        let empty = HookHints::default();
+        let client = api
+            .create_client()
+            .with_hook(hook_expecting_hints(Some(&empty)));
+        let options = EvaluationOptions::default();
+        assert_eq!(
+            client.get_bool_value("flag", None, Some(&options)).await,
+            Ok(true)
+        );
     }
 
     #[spec(number = "4.2.2.1", text = "Hook hints MUST be immutable.")]
