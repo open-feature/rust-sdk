@@ -1,7 +1,7 @@
 use std::{future::Future, pin::Pin, sync::Arc};
 
 use crate::{
-    provider::{FeatureProvider, ResolutionDetails},
+    provider::{FeatureProvider, ProviderStatus, ResolutionDetails},
     EvaluationContext, EvaluationDetails, EvaluationError, EvaluationErrorCode, EvaluationOptions,
     EvaluationResult, Hook, HookContext, HookData, HookHints, HookWrapper, StructValue, Value,
 };
@@ -52,6 +52,11 @@ impl Client {
     /// Return the metadata of current client.
     pub fn metadata(&self) -> &ClientMetadata {
         &self.metadata
+    }
+
+    /// Return the status of the provider bound to this client.
+    pub async fn provider_status(&self) -> ProviderStatus {
+        self.get_provider().await.status()
     }
 
     /// Set evaluation context to the client.
@@ -544,7 +549,10 @@ mod tests {
             global_evaluation_context::GlobalEvaluationContext, global_hooks::GlobalHooks,
             provider_registry::ProviderRegistry,
         },
-        provider::{FeatureProvider, MockFeatureProvider, ProviderMetadata, ResolutionDetails},
+        provider::{
+            FeatureProvider, MockFeatureProvider, NoOpProvider, ProviderMetadata, ProviderStatus,
+            ResolutionDetails,
+        },
         Client, EvaluationReason, FlagMetadata, StructValue, Value,
     };
 
@@ -821,6 +829,36 @@ mod tests {
             GlobalHooks::default(),
             ProviderRegistry::default(),
         )
+    }
+
+    #[spec(
+        number = "1.7.1",
+        text = "The `client` MUST define a `provider status` accessor which indicates the readiness of the associated provider, with possible values `NOT_READY`, `READY`, `STALE`, `ERROR`, or `FATAL`."
+    )]
+    #[tokio::test]
+    async fn provider_status() {
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider.expect_status().returning(|| ProviderStatus::Fatal);
+
+        let client = create_client(provider).await;
+
+        assert_eq!(client.provider_status().await, ProviderStatus::Fatal);
+    }
+
+    #[spec(
+        number = "1.7.1",
+        text = "The `client` MUST define a `provider status` accessor which indicates the readiness of the associated provider, with possible values `NOT_READY`, `READY`, `STALE`, `ERROR`, or `FATAL`."
+    )]
+    #[tokio::test]
+    async fn provider_status_of_an_uninitialized_provider() {
+        let client = create_client(NoOpProvider::default()).await;
+
+        assert_eq!(client.provider_status().await, ProviderStatus::NotReady);
     }
 
     async fn create_client(provider: impl FeatureProvider) -> Client {
