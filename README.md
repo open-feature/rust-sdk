@@ -137,7 +137,7 @@ async fn extended_example() {
 
 #### Getting a Struct from a Provider
 
-It is possible to extract a struct from the provider. Internally, this SDK defines a type `StructValue` to store any structure value. The `client.get_struct_value()` functions takes a type parameter `T` and a default value of type `T`. It will try to parse `StructValue` resolved by the provider to `T`, as long as `T` implements trait `TryFrom<StructValue>` (and `TryInto<StructValue> + Clone`, so the default value can be passed to the provider and the hooks as a `StructValue`).
+It is possible to extract a struct from the provider. Internally, this SDK defines a type `StructValue` to store any structure value. The `client.get_struct_value()` functions takes a type parameter `T` and a default value of type `T`. It will try to parse `StructValue` resolved by the provider to `T`, as long as `T` implements trait `TryFrom<StructValue>` (and `Into<StructValue> + Clone`, so the default value can be passed to the provider and the hooks as a `StructValue`).
 
 You can pass in a type that satisfies these trait bounds. When the conversion fails, the supplied default value is returned, and the evaluation details carry the error code `TYPE_MISMATCH`.
 

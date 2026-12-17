@@ -62,6 +62,18 @@ impl<T> EvaluationDetails<T> {
             error_message: error.message.clone(),
         }
     }
+
+    pub fn map_value<U>(self, map: impl FnOnce(T) -> U) -> EvaluationDetails<U> {
+        EvaluationDetails {
+            flag_key: self.flag_key,
+            value: map(self.value),
+            reason: self.reason,
+            variant: self.variant,
+            flag_metadata: self.flag_metadata,
+            error_code: self.error_code,
+            error_message: self.error_message,
+        }
+    }
 }
 
 impl<T> EvaluationDetails<T>
@@ -70,15 +82,7 @@ where
 {
     /// Convert the evaluation result of type `T` to `Value`.
     pub fn into_value(self) -> EvaluationDetails<Value> {
-        EvaluationDetails {
-            flag_key: self.flag_key,
-            value: self.value.into(),
-            reason: self.reason,
-            variant: self.variant,
-            flag_metadata: self.flag_metadata,
-            error_code: self.error_code,
-            error_message: self.error_message,
-        }
+        self.map_value(Into::into)
     }
 }
 
