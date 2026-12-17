@@ -345,6 +345,7 @@ let client = api.create_client().with_logging_hook(true);
 ```
 
 Both **text** and **structured** logging are supported.
+On failure, the hook logs the OpenFeature `error_code` separately from the optional `error_message`.
 To enable **structured** logging, enable feature `structured-logging` in your `Cargo.toml`:
 
 ```toml
@@ -362,8 +363,8 @@ cargo run --example logging
 **Output**:
 
 ```text
-[2025-01-10T18:53:11Z DEBUG open_feature::hooks::logging] Before stage: domain=, provider_name=Dummy Provider, flag_key=my_feature, default_value=Some(Bool(false)), evaluation_context=EvaluationContext { targeting_key: None, custom_fields: {} }
-[2025-01-10T18:53:11Z DEBUG open_feature::hooks::logging] After stage: domain=, provider_name=Dummy Provider, flag_key=my_feature, default_value=Some(Bool(false)), reason=None, variant=None, value=Bool(true), evaluation_context=EvaluationContext { targeting_key: None, custom_fields: {} }
+[2025-01-10T18:53:11Z DEBUG open_feature::hooks::logging] Before stage: domain=, provider_name=No-op Provider, flag_key=my_feature, default_value=Some(Bool(false)), evaluation_context=EvaluationContext { targeting_key: None, custom_fields: {} }
+[2025-01-10T18:53:11Z ERROR open_feature::hooks::logging] Error stage: domain=, provider_name=No-op Provider, flag_key=my_feature, default_value=Some(Bool(false)), error_code=PROVIDER_NOT_READY, error_message=Some("No-op provider is never ready"), evaluation_context=EvaluationContext { targeting_key: None, custom_fields: {} }
 ```
 
 or with structured logging:
@@ -376,7 +377,7 @@ cargo run --example logging --features structured-logging
 
 ```jsonl
 {"default_value":"Some(Bool(false))","domain":"","evaluation_context":"EvaluationContext { targeting_key: None, custom_fields: {} }","flag_key":"my_feature","level":"DEBUG","message":"Before stage","provider_name":"No-op Provider","target":"open_feature","timestamp":1736537120828}
-{"default_value":"Some(Bool(false))","domain":"","error_message":"Some(\"No-op provider is never ready\")","evaluation_context":"EvaluationContext { targeting_key: None, custom_fields: {} }","file":"src/hooks/logging.rs","flag_key":"my_feature","level":"ERROR","line":162,"message":"Error stage","module":"open_feature::hooks::logging::structured","provider_name":"No-op Provider","target":"open_feature","timestamp":1736537120828}
+{"default_value":"Some(Bool(false))","domain":"","error_code":"PROVIDER_NOT_READY","error_message":"Some(\"No-op provider is never ready\")","evaluation_context":"EvaluationContext { targeting_key: None, custom_fields: {} }","file":"src/hooks/logging.rs","flag_key":"my_feature","level":"ERROR","line":166,"message":"Error stage","module":"open_feature::hooks::logging::structured","provider_name":"No-op Provider","target":"open_feature","timestamp":1736537120828}
 ```
 
 ### Named clients

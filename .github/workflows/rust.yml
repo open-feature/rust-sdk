@@ -36,6 +36,9 @@ jobs:
       - name: Run tests
         run: cargo test --verbose
 
+      - name: Test structured logging
+        run: cargo test --features structured-logging --test logging
+
   lint:
     runs-on: ubuntu-latest
 
