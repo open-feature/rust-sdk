@@ -1,4 +1,4 @@
-use std::{any::Any, sync::Arc};
+use std::{any::Any, collections::HashMap, sync::Arc};
 
 use time::OffsetDateTime;
 
@@ -6,12 +6,22 @@ use time::OffsetDateTime;
 #[derive(Clone, Debug)]
 #[allow(missing_docs)]
 pub enum EvaluationContextFieldValue {
+    /// An attribute that is present with no value, such as a JSON `null`.
+    Null,
     Bool(bool),
     Int(i64),
     Float(f64),
     String(String),
     DateTime(OffsetDateTime),
-    Struct(Arc<dyn Any + Send + Sync>), // TODO: better to make structure in similar way as serde_json::Value
+    /// An opaque value that only a provider that knows its concrete type can read, through
+    /// [`Self::as_struct`] and a downcast. It never compares equal, even to a clone of itself,
+    /// including inside a [`Self::List`] or [`Self::Map`]. Use [`Self::List`] or [`Self::Map`]
+    /// for data that providers should inspect.
+    Struct(Arc<dyn Any + Send + Sync>),
+    /// A list of values that providers can inspect, unlike the opaque [`Self::Struct`].
+    List(Vec<EvaluationContextFieldValue>),
+    /// A map of named values that providers can inspect, unlike the opaque [`Self::Struct`].
+    Map(HashMap<String, EvaluationContextFieldValue>),
 }
 
 impl EvaluationContextFieldValue {
@@ -21,6 +31,11 @@ impl EvaluationContextFieldValue {
         T: Any + Send + Sync,
     {
         Self::Struct(Arc::new(value))
+    }
+
+    /// Return `true` if this is a null value.
+    pub fn is_null(&self) -> bool {
+        matches!(self, Self::Null)
     }
 
     /// Return `true` if this is a bool value.
@@ -97,6 +112,32 @@ impl EvaluationContextFieldValue {
     pub fn as_struct(&self) -> Option<Arc<dyn Any + Send + Sync>> {
         match self {
             Self::Struct(value) => Some(value.clone()),
+            _ => None,
+        }
+    }
+
+    /// Return `true` if this is a list value.
+    pub fn is_list(&self) -> bool {
+        matches!(self, Self::List(_))
+    }
+
+    /// Try to convert `self` to a list.
+    pub fn as_list(&self) -> Option<&[EvaluationContextFieldValue]> {
+        match self {
+            Self::List(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// Return `true` if this is a map value.
+    pub fn is_map(&self) -> bool {
+        matches!(self, Self::Map(_))
+    }
+
+    /// Try to convert `self` to a map.
+    pub fn as_map(&self) -> Option<&HashMap<String, EvaluationContextFieldValue>> {
+        match self {
+            Self::Map(value) => Some(value),
             _ => None,
         }
     }
@@ -186,9 +227,29 @@ impl<T: Any + Send + Sync> From<Arc<T>> for EvaluationContextFieldValue {
     }
 }
 
+impl<T: Into<EvaluationContextFieldValue>> From<Vec<T>> for EvaluationContextFieldValue {
+    fn from(value: Vec<T>) -> Self {
+        Self::List(value.into_iter().map(Into::into).collect())
+    }
+}
+
+impl<T: Into<EvaluationContextFieldValue>> From<HashMap<String, T>>
+    for EvaluationContextFieldValue
+{
+    fn from(value: HashMap<String, T>) -> Self {
+        Self::Map(
+            value
+                .into_iter()
+                .map(|(key, value)| (key, value.into()))
+                .collect(),
+        )
+    }
+}
+
 impl PartialEq for EvaluationContextFieldValue {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
+            (EvaluationContextFieldValue::Null, EvaluationContextFieldValue::Null) => true,
             (EvaluationContextFieldValue::Bool(left), EvaluationContextFieldValue::Bool(right)) => {
                 left == right
             }
@@ -207,6 +268,12 @@ impl PartialEq for EvaluationContextFieldValue {
                 EvaluationContextFieldValue::DateTime(left),
                 EvaluationContextFieldValue::DateTime(right),
             ) => left == right,
+            (EvaluationContextFieldValue::List(left), EvaluationContextFieldValue::List(right)) => {
+                left == right
+            }
+            (EvaluationContextFieldValue::Map(left), EvaluationContextFieldValue::Map(right)) => {
+                left == right
+            }
             (_, _) => false,
         }
     }
@@ -285,5 +352,84 @@ mod tests {
         } else {
             panic!()
         };
+    }
+
+    #[test]
+    fn list_and_map_fields() {
+        let context = EvaluationContext::default()
+            .with_custom_field("groups", vec!["beta", "staff"])
+            .with_custom_field(
+                "device",
+                HashMap::from([
+                    ("os".to_string(), EvaluationContextFieldValue::from("linux")),
+                    ("cores".to_string(), 8.into()),
+                    ("tags".to_string(), vec![1, 2].into()),
+                ]),
+            );
+
+        let groups = context.custom_fields.get("groups").unwrap();
+        assert!(groups.is_list());
+        assert_eq!(groups.as_list(), Some(&["beta".into(), "staff".into()][..]));
+
+        let device = context
+            .custom_fields
+            .get("device")
+            .unwrap()
+            .as_map()
+            .unwrap();
+        assert_eq!(
+            device
+                .get("os")
+                .and_then(EvaluationContextFieldValue::as_str),
+            Some("linux")
+        );
+        assert_eq!(
+            device
+                .get("cores")
+                .and_then(EvaluationContextFieldValue::as_i64),
+            Some(8)
+        );
+        assert_eq!(
+            device.get("tags"),
+            Some(&EvaluationContextFieldValue::List(vec![
+                EvaluationContextFieldValue::Int(1),
+                EvaluationContextFieldValue::Int(2),
+            ]))
+        );
+
+        assert_ne!(
+            EvaluationContextFieldValue::from(vec![1]),
+            EvaluationContextFieldValue::from(vec![2])
+        );
+        assert!(!groups.is_map());
+        assert!(!groups.is_null());
+        assert_eq!(groups.as_map(), None);
+    }
+
+    #[test]
+    fn null_field() {
+        let context = EvaluationContext::default()
+            .with_custom_field("email", EvaluationContextFieldValue::Null);
+
+        let email = context.custom_fields.get("email").unwrap();
+        assert!(email.is_null());
+        assert_eq!(email, &EvaluationContextFieldValue::Null);
+        assert_eq!(email.as_str(), None);
+        assert_ne!(email, &EvaluationContextFieldValue::from(""));
+        assert_ne!(email, &EvaluationContextFieldValue::from(Vec::<i64>::new()));
+    }
+
+    #[test]
+    fn map_field_equality() {
+        let map = |value: i64| {
+            EvaluationContextFieldValue::from(HashMap::from([("a".to_string(), value)]))
+        };
+
+        assert_eq!(map(1), map(1));
+        assert_ne!(map(1), map(2));
+        assert_ne!(
+            map(1),
+            EvaluationContextFieldValue::from(HashMap::from([("b".to_string(), 1)]))
+        );
     }
 }
