@@ -3,7 +3,8 @@ use std::{future::Future, pin::Pin, sync::Arc};
 use crate::{
     provider::{FeatureProvider, ResolutionDetails},
     EvaluationContext, EvaluationDetails, EvaluationError, EvaluationErrorCode, EvaluationOptions,
-    EvaluationResult, Hook, HookContext, HookData, HookHints, HookWrapper, StructValue, Value,
+    EvaluationResult, FlagMetadata, Hook, HookContext, HookData, HookHints, HookWrapper,
+    StructValue, Value,
 };
 
 use super::{
@@ -59,191 +60,265 @@ impl Client {
         self.evaluation_context = evaluation_context;
     }
 
-    /// Evaluate given `flag_key` with corresponding `evaluation_context` and `evaluation_options`
-    /// as a bool value.
+    /// Evaluate given `flag_key` with corresponding `default_value`, `evaluation_context`
+    /// and `evaluation_options` as a bool value.
+    ///
+    /// The evaluation never fails: if the resolution fails, the `default_value` is returned.
     pub async fn get_bool_value(
         &self,
         flag_key: &str,
+        default_value: bool,
         evaluation_context: Option<&EvaluationContext>,
         evaluation_options: Option<&EvaluationOptions>,
-    ) -> EvaluationResult<bool> {
-        self.get_bool_details(flag_key, evaluation_context, evaluation_options)
-            .await
-            .map(|details| details.value)
+    ) -> bool {
+        self.get_bool_details(
+            flag_key,
+            default_value,
+            evaluation_context,
+            evaluation_options,
+        )
+        .await
+        .value
     }
 
-    /// Evaluate given `flag_key` with corresponding `evaluation_context` and `evaluation_options`
-    /// as an int (i64) value.
+    /// Evaluate given `flag_key` with corresponding `default_value`, `evaluation_context`
+    /// and `evaluation_options` as an int (i64) value.
+    ///
+    /// The evaluation never fails: if the resolution fails, the `default_value` is returned.
     pub async fn get_int_value(
         &self,
         flag_key: &str,
+        default_value: i64,
         evaluation_context: Option<&EvaluationContext>,
         evaluation_options: Option<&EvaluationOptions>,
-    ) -> EvaluationResult<i64> {
-        self.get_int_details(flag_key, evaluation_context, evaluation_options)
-            .await
-            .map(|details| details.value)
+    ) -> i64 {
+        self.get_int_details(
+            flag_key,
+            default_value,
+            evaluation_context,
+            evaluation_options,
+        )
+        .await
+        .value
     }
 
-    /// Evaluate given `flag_key` with corresponding `evaluation_context` and `evaluation_options`
-    /// as a float (f64) value.
-    /// If the resolution fails, the `default_value` is returned.
+    /// Evaluate given `flag_key` with corresponding `default_value`, `evaluation_context`
+    /// and `evaluation_options` as a float (f64) value.
+    ///
+    /// The evaluation never fails: if the resolution fails, the `default_value` is returned.
     pub async fn get_float_value(
         &self,
         flag_key: &str,
+        default_value: f64,
         evaluation_context: Option<&EvaluationContext>,
         evaluation_options: Option<&EvaluationOptions>,
-    ) -> EvaluationResult<f64> {
-        self.get_float_details(flag_key, evaluation_context, evaluation_options)
-            .await
-            .map(|details| details.value)
+    ) -> f64 {
+        self.get_float_details(
+            flag_key,
+            default_value,
+            evaluation_context,
+            evaluation_options,
+        )
+        .await
+        .value
     }
 
-    /// Evaluate given `flag_key` with corresponding `evaluation_context` and `evaluation_options`
-    /// as a string value.
-    /// If the resolution fails, the `default_value` is returned.
+    /// Evaluate given `flag_key` with corresponding `default_value`, `evaluation_context`
+    /// and `evaluation_options` as a string value.
+    ///
+    /// The evaluation never fails: if the resolution fails, the `default_value` is returned.
     pub async fn get_string_value(
         &self,
         flag_key: &str,
+        default_value: impl Into<String>,
         evaluation_context: Option<&EvaluationContext>,
         evaluation_options: Option<&EvaluationOptions>,
-    ) -> EvaluationResult<String> {
-        self.get_string_details(flag_key, evaluation_context, evaluation_options)
-            .await
-            .map(|details| details.value)
+    ) -> String {
+        self.get_string_details(
+            flag_key,
+            default_value,
+            evaluation_context,
+            evaluation_options,
+        )
+        .await
+        .value
     }
 
-    /// Evaluate given `flag_key` with corresponding `evaluation_context` and `evaluation_options`
-    /// as a struct.
-    /// If the resolution fails, the `default_value` is returned.
-    /// The required type should implement [`From<StructValue>`] trait.
-    pub async fn get_struct_value<T: TryFrom<StructValue>>(
+    /// Evaluate given `flag_key` with corresponding `default_value`, `evaluation_context`
+    /// and `evaluation_options` as a struct.
+    ///
+    /// `T` must implement `TryFrom<StructValue>` (to decode the resolved value),
+    /// `Into<StructValue>` (to pass `default_value` to the provider and hooks), and
+    /// `Clone`.
+    ///
+    /// The evaluation never fails: if the resolution fails, or the resolved value cannot be
+    /// cast to the required type, the `default_value` is returned.
+    pub async fn get_struct_value<T: TryFrom<StructValue> + Into<StructValue> + Clone>(
         &self,
         flag_key: &str,
+        default_value: T,
         evaluation_context: Option<&EvaluationContext>,
         evaluation_options: Option<&EvaluationOptions>,
-    ) -> EvaluationResult<T> {
-        let result = self
-            .get_struct_details(flag_key, evaluation_context, evaluation_options)
-            .await?;
-
-        match T::try_from(result.value) {
-            Ok(t) => Ok(t),
-            Err(_) => Err(EvaluationError {
-                code: EvaluationErrorCode::TypeMismatch,
-                message: Some("Unable to cast value to required type".to_string()),
-            }),
-        }
+    ) -> T {
+        self.get_struct_details(
+            flag_key,
+            default_value,
+            evaluation_context,
+            evaluation_options,
+        )
+        .await
+        .value
     }
 
-    /// Return the [`EvaluationDetails`] with given `flag_key`, `evaluation_context` and
-    /// `evaluation_options`.
+    /// Return the [`EvaluationDetails`] with given `flag_key`, `default_value`,
+    /// `evaluation_context` and `evaluation_options`.
+    ///
+    /// The evaluation never fails: if the resolution fails, the returned details hold the
+    /// `default_value`, with reason [`EvaluationReason::Error`](crate::EvaluationReason::Error)
+    /// and the error code and message of the failure.
     pub async fn get_bool_details(
         &self,
         flag_key: &str,
+        default_value: bool,
         evaluation_context: Option<&EvaluationContext>,
         evaluation_options: Option<&EvaluationOptions>,
-    ) -> EvaluationResult<EvaluationDetails<bool>> {
+    ) -> EvaluationDetails<bool> {
         let context = self.merge_evaluation_context(evaluation_context).await;
 
         self.evaluate(
             flag_key,
+            default_value,
             &context,
             evaluation_options,
             call_resolve_bool_value,
+            default_value,
+            Ok,
         )
         .await
     }
 
-    /// Return the [`EvaluationDetails`] with given `flag_key`, `evaluation_context` and
-    /// `evaluation_options`.
+    /// Return the [`EvaluationDetails`] with given `flag_key`, `default_value`,
+    /// `evaluation_context` and `evaluation_options`.
+    ///
+    /// The evaluation never fails: if the resolution fails, the returned details hold the
+    /// `default_value`, with reason [`EvaluationReason::Error`](crate::EvaluationReason::Error)
+    /// and the error code and message of the failure.
     pub async fn get_int_details(
         &self,
         flag_key: &str,
+        default_value: i64,
         evaluation_context: Option<&EvaluationContext>,
         evaluation_options: Option<&EvaluationOptions>,
-    ) -> EvaluationResult<EvaluationDetails<i64>> {
+    ) -> EvaluationDetails<i64> {
         let context = self.merge_evaluation_context(evaluation_context).await;
 
         self.evaluate(
             flag_key,
+            default_value,
             &context,
             evaluation_options,
             call_resolve_int_value,
+            default_value,
+            Ok,
         )
         .await
     }
 
-    /// Return the [`EvaluationDetails`] with given `flag_key`, `evaluation_context` and
-    /// `evaluation_options`.
+    /// Return the [`EvaluationDetails`] with given `flag_key`, `default_value`,
+    /// `evaluation_context` and `evaluation_options`.
+    ///
+    /// The evaluation never fails: if the resolution fails, the returned details hold the
+    /// `default_value`, with reason [`EvaluationReason::Error`](crate::EvaluationReason::Error)
+    /// and the error code and message of the failure.
     pub async fn get_float_details(
         &self,
         flag_key: &str,
+        default_value: f64,
         evaluation_context: Option<&EvaluationContext>,
         evaluation_options: Option<&EvaluationOptions>,
-    ) -> EvaluationResult<EvaluationDetails<f64>> {
+    ) -> EvaluationDetails<f64> {
         let context = self.merge_evaluation_context(evaluation_context).await;
 
         self.evaluate(
             flag_key,
+            default_value,
             &context,
             evaluation_options,
             call_resolve_float_value,
+            default_value,
+            Ok,
         )
         .await
     }
 
-    /// Return the [`EvaluationDetails`] with given `flag_key`, `evaluation_context` and
-    /// `evaluation_options`.
+    /// Return the [`EvaluationDetails`] with given `flag_key`, `default_value`,
+    /// `evaluation_context` and `evaluation_options`.
+    ///
+    /// The evaluation never fails: if the resolution fails, the returned details hold the
+    /// `default_value`, with reason [`EvaluationReason::Error`](crate::EvaluationReason::Error)
+    /// and the error code and message of the failure.
     pub async fn get_string_details(
         &self,
         flag_key: &str,
+        default_value: impl Into<String>,
         evaluation_context: Option<&EvaluationContext>,
         evaluation_options: Option<&EvaluationOptions>,
-    ) -> EvaluationResult<EvaluationDetails<String>> {
+    ) -> EvaluationDetails<String> {
+        let context = self.merge_evaluation_context(evaluation_context).await;
+        let default_value: String = default_value.into();
+
+        self.evaluate(
+            flag_key,
+            default_value.clone(),
+            &context,
+            evaluation_options,
+            |provider, flag_key, default_value: &String, context| {
+                call_resolve_string_value(provider, flag_key, default_value.as_str(), context)
+            },
+            default_value.clone(),
+            Ok,
+        )
+        .await
+    }
+
+    /// Return the [`EvaluationDetails`] with given `flag_key`, `default_value`,
+    /// `evaluation_context` and `evaluation_options`.
+    ///
+    /// `T` must implement `TryFrom<StructValue>` (to decode the resolved value),
+    /// `Into<StructValue>` (to pass `default_value` to the provider and hooks), and
+    /// `Clone`.
+    ///
+    /// The evaluation never fails: if the resolution fails, or the resolved value cannot be
+    /// cast to the required type, the returned details hold the `default_value`, with reason
+    /// [`EvaluationReason::Error`](crate::EvaluationReason::Error) and the error code and
+    /// message of the failure.
+    pub async fn get_struct_details<T: TryFrom<StructValue> + Into<StructValue> + Clone>(
+        &self,
+        flag_key: &str,
+        default_value: T,
+        evaluation_context: Option<&EvaluationContext>,
+        evaluation_options: Option<&EvaluationOptions>,
+    ) -> EvaluationDetails<T> {
         let context = self.merge_evaluation_context(evaluation_context).await;
 
         self.evaluate(
             flag_key,
+            default_value.clone().into(),
             &context,
             evaluation_options,
-            call_resolve_string_value,
+            call_resolve_struct_value,
+            default_value,
+            |value: StructValue| {
+                T::try_from(value).map_err(|_| EvaluationError {
+                    code: EvaluationErrorCode::TypeMismatch,
+                    message: Some(format!(
+                        "Unable to cast value to required type {}",
+                        std::any::type_name::<T>()
+                    )),
+                })
+            },
         )
         .await
-    }
-
-    /// Return the [`EvaluationDetails`] with given `flag_key`, `evaluation_context` and
-    /// `evaluation_options`.
-    pub async fn get_struct_details<T: TryFrom<StructValue>>(
-        &self,
-        flag_key: &str,
-        evaluation_context: Option<&EvaluationContext>,
-        evaluation_options: Option<&EvaluationOptions>,
-    ) -> EvaluationResult<EvaluationDetails<T>> {
-        let context = self.merge_evaluation_context(evaluation_context).await;
-
-        let result = self
-            .evaluate(
-                flag_key,
-                &context,
-                evaluation_options,
-                call_resolve_struct_value,
-            )
-            .await?;
-
-        match T::try_from(result.value) {
-            Ok(value) => Ok(EvaluationDetails {
-                flag_key: flag_key.to_string(),
-                value,
-                reason: result.reason,
-                variant: result.variant,
-                flag_metadata: result.flag_metadata,
-            }),
-            Err(_) => Err(EvaluationError {
-                code: EvaluationErrorCode::TypeMismatch,
-                message: Some("Unable to cast value to required type".to_string()),
-            }),
-        }
     }
 
     async fn get_provider(&self) -> Arc<dyn FeatureProvider> {
@@ -287,26 +362,30 @@ impl Client {
         })
     }
 
-    async fn evaluate<T>(
+    async fn evaluate<T, U>(
         &self,
         flag_key: &str,
+        default_value: T,
         context: &EvaluationContext,
         evaluation_options: Option<&EvaluationOptions>, // INFO: Invocation
         resolve: impl for<'a> FnOnce(
             &'a dyn FeatureProvider,
             &'a str,
+            &'a T,
             &'a EvaluationContext,
         ) -> Pin<
             Box<dyn Future<Output = EvaluationResult<ResolutionDetails<T>>> + Send + 'a>,
         >,
-    ) -> EvaluationResult<EvaluationDetails<T>>
+        fallback_value: U,
+        convert: impl FnOnce(T) -> EvaluationResult<U>,
+    ) -> EvaluationDetails<U>
     where
-        T: Into<Value> + Clone + Default,
+        T: Into<Value> + Clone,
     {
         let provider = self.get_provider().await;
         let hints = evaluation_options.map(|options| &options.hints);
 
-        let default: Value = T::default().into();
+        let default: Value = default_value.clone().into();
 
         let global_hooks = self.global_hooks.get().await;
         let client_hooks = &self.client_hooks[..];
@@ -355,51 +434,55 @@ impl Client {
             .await;
         hook_context.evaluation_context = &context;
 
-        // INFO: Result of the resolution or error reason with default value
-        // This bind is defined here to minimize cloning of the `Value`
-        let evaluation_details;
-
-        if let Err(error) = result {
-            self.error_hooks(after_hooks(), &mut hook_context, &error, hints)
-                .await;
-            evaluation_details = EvaluationDetails::error_reason(flag_key, T::default());
-            self.finally_hooks(after_hooks(), &mut hook_context, &evaluation_details, hints)
-                .await;
-
-            return Err(error);
-        }
-
-        // INFO: Run the resolution
-        let result = resolve(&*provider, flag_key, &context)
-            .await
-            .map(|details| details.into_evaluation_details(flag_key));
-
-        // INFO: Run the after hooks
-        match result {
-            Ok(ref details) => {
-                let details = details.clone().into_value();
-                if let Err(error) = self
-                    .after_hooks(after_hooks(), &mut hook_context, &details, hints)
+        let outcome = match result {
+            Err(error) => Err((error, FlagMetadata::default())),
+            Ok(()) => {
+                match resolve(&*provider, flag_key, &default_value, &context)
                     .await
+                    .map(|details| details.into_evaluation_details(flag_key))
                 {
-                    evaluation_details = EvaluationDetails::error_reason(flag_key, T::default());
-                    self.error_hooks(after_hooks(), &mut hook_context, &error, hints)
-                        .await;
-                } else {
-                    evaluation_details = details;
+                    Err(error) => Err((error, FlagMetadata::default())),
+                    Ok(details) => match convert(details.value.clone()) {
+                        Err(error) => Err((error, details.flag_metadata.clone())),
+                        Ok(value) => {
+                            let value_details = details.clone().into_value();
+                            match self
+                                .after_hooks(
+                                    after_hooks(),
+                                    &mut hook_context,
+                                    &value_details,
+                                    hints,
+                                )
+                                .await
+                            {
+                                Ok(()) => Ok((details.map_value(|_| value), value_details)),
+                                Err(error) => Err((error, details.flag_metadata.clone())),
+                            }
+                        }
+                    },
                 }
             }
-            Err(ref error) => {
-                evaluation_details = EvaluationDetails::error_reason(flag_key, T::default());
-                self.error_hooks(after_hooks(), &mut hook_context, error, hints)
-                    .await;
-            }
-        }
+        };
 
-        self.finally_hooks(after_hooks(), &mut hook_context, &evaluation_details, hints)
+        let (evaluation_details, hook_details) = match outcome {
+            Ok(pair) => pair,
+            Err((error, flag_metadata)) => {
+                self.error_hooks(after_hooks(), &mut hook_context, &error, hints)
+                    .await;
+                let mut evaluation_details =
+                    EvaluationDetails::error(flag_key, fallback_value, &error);
+                evaluation_details.flag_metadata = flag_metadata;
+                let mut hook_details =
+                    EvaluationDetails::error(flag_key, default_value.into(), &error);
+                hook_details.flag_metadata = evaluation_details.flag_metadata.clone();
+                (evaluation_details, hook_details)
+            }
+        };
+
+        self.finally_hooks(after_hooks(), &mut hook_context, &hook_details, hints)
             .await;
 
-        result
+        evaluation_details
     }
 
     async fn before_hooks<'a, I>(
@@ -490,6 +573,8 @@ impl<T> ResolutionDetails<T> {
             reason: self.reason,
             variant: self.variant,
             flag_metadata: self.flag_metadata.unwrap_or_default(),
+            error_code: None,
+            error_message: None,
         }
     }
 }
@@ -497,45 +582,72 @@ impl<T> ResolutionDetails<T> {
 fn call_resolve_bool_value<'a>(
     provider: &'a dyn FeatureProvider,
     flag_key: &'a str,
+    default_value: &'a bool,
     context: &'a EvaluationContext,
 ) -> Pin<Box<dyn Future<Output = EvaluationResult<ResolutionDetails<bool>>> + Send + 'a>> {
-    Box::pin(async move { provider.resolve_bool_value(flag_key, context).await })
+    Box::pin(async move {
+        provider
+            .resolve_bool_value(flag_key, *default_value, context)
+            .await
+    })
 }
 
 fn call_resolve_int_value<'a>(
     provider: &'a dyn FeatureProvider,
     flag_key: &'a str,
+    default_value: &'a i64,
     context: &'a EvaluationContext,
 ) -> Pin<Box<dyn Future<Output = EvaluationResult<ResolutionDetails<i64>>> + Send + 'a>> {
-    Box::pin(async move { provider.resolve_int_value(flag_key, context).await })
+    Box::pin(async move {
+        provider
+            .resolve_int_value(flag_key, *default_value, context)
+            .await
+    })
 }
 
 fn call_resolve_float_value<'a>(
     provider: &'a dyn FeatureProvider,
     flag_key: &'a str,
+    default_value: &'a f64,
     context: &'a EvaluationContext,
 ) -> Pin<Box<dyn Future<Output = EvaluationResult<ResolutionDetails<f64>>> + Send + 'a>> {
-    Box::pin(async move { provider.resolve_float_value(flag_key, context).await })
+    Box::pin(async move {
+        provider
+            .resolve_float_value(flag_key, *default_value, context)
+            .await
+    })
 }
 
 fn call_resolve_string_value<'a>(
     provider: &'a dyn FeatureProvider,
     flag_key: &'a str,
+    default_value: &'a str,
     context: &'a EvaluationContext,
 ) -> Pin<Box<dyn Future<Output = EvaluationResult<ResolutionDetails<String>>> + Send + 'a>> {
-    Box::pin(async move { provider.resolve_string_value(flag_key, context).await })
+    Box::pin(async move {
+        provider
+            .resolve_string_value(flag_key, default_value, context)
+            .await
+    })
 }
 
 fn call_resolve_struct_value<'a>(
     provider: &'a dyn FeatureProvider,
     flag_key: &'a str,
+    default_value: &'a StructValue,
     context: &'a EvaluationContext,
 ) -> Pin<Box<dyn Future<Output = EvaluationResult<ResolutionDetails<StructValue>>> + Send + 'a>> {
-    Box::pin(async move { provider.resolve_struct_value(flag_key, context).await })
+    Box::pin(async move {
+        provider
+            .resolve_struct_value(flag_key, default_value, context)
+            .await
+    })
 }
 
 #[cfg(test)]
 mod tests {
+
+    use std::sync::{Arc, Mutex};
 
     use spec::spec;
 
@@ -544,8 +656,11 @@ mod tests {
             global_evaluation_context::GlobalEvaluationContext, global_hooks::GlobalHooks,
             provider_registry::ProviderRegistry,
         },
-        provider::{FeatureProvider, MockFeatureProvider, ProviderMetadata, ResolutionDetails},
-        Client, EvaluationReason, FlagMetadata, StructValue, Value,
+        provider::{
+            FeatureProvider, MockFeatureProvider, NoOpProvider, ProviderMetadata, ResolutionDetails,
+        },
+        Client, EvaluationContext, EvaluationDetails, EvaluationError, EvaluationErrorCode,
+        EvaluationReason, FlagMetadata, Hook, HookContext, HookHints, StructValue, Value,
     };
 
     #[spec(
@@ -557,10 +672,18 @@ mod tests {
         assert_eq!(create_default_client().metadata().name, "no_op");
     }
 
-    #[derive(PartialEq, Debug)]
+    #[derive(Clone, PartialEq, Debug)]
     struct Student {
         id: i64,
         name: String,
+    }
+
+    impl From<Student> for StructValue {
+        fn from(value: Student) -> Self {
+            StructValue::default()
+                .with_field("id", value.id)
+                .with_field("name", value.name)
+        }
     }
 
     impl TryFrom<StructValue> for Student {
@@ -629,33 +752,36 @@ mod tests {
 
         let client = create_client(provider).await;
 
-        assert_eq!(
-            client.get_bool_value("key", None, None).await.unwrap(),
-            true
-        );
+        assert_eq!(client.get_bool_value("key", false, None, None).await, true);
 
-        assert_eq!(client.get_int_value("key", None, None).await.unwrap(), 123);
+        assert_eq!(client.get_int_value("key", 0, None, None).await, 123);
 
-        assert_eq!(
-            client.get_float_value("key", None, None).await.unwrap(),
-            12.34
-        );
+        assert_eq!(client.get_float_value("key", 0.0, None, None).await, 12.34);
 
         assert_eq!(
-            client.get_string_value("", None, None).await.unwrap(),
+            client.get_string_value("", String::new(), None, None).await,
             "Hello"
         );
 
         println!(
             "Result: {:?}",
-            client.get_struct_value::<Value>("", None, None).await
+            client
+                .get_struct_value::<StructValue>("", StructValue::default(), None, None)
+                .await
         );
 
         assert_eq!(
             client
-                .get_struct_value::<Student>("", None, None)
-                .await
-                .unwrap(),
+                .get_struct_value::<Student>(
+                    "",
+                    Student {
+                        id: 0,
+                        name: String::new()
+                    },
+                    None,
+                    None
+                )
+                .await,
             Student {
                 id: 100,
                 name: "Alex".to_string()
@@ -716,7 +842,7 @@ mod tests {
 
         let client = create_client(provider).await;
 
-        let result = client.get_int_details("key", None, None).await.unwrap();
+        let result = client.get_int_details("key", 0, None, None).await;
 
         assert_eq!(result.value, 123);
         assert_eq!(result.flag_key, "key");
@@ -736,15 +862,466 @@ mod tests {
         number = "1.4.13",
         text = "In cases of abnormal execution, the evaluation details structure's error message field MAY contain a string containing additional details about the nature of the error."
     )]
-    #[test]
-    fn evaluation_details_contains_error_checked_by_type_system() {}
+    #[tokio::test]
+    async fn evaluation_details_contain_error_on_failure() {
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider
+            .expect_resolve_bool_value()
+            .return_const(Err(EvaluationError {
+                code: EvaluationErrorCode::FlagNotFound,
+                message: Some("flag not found".to_string()),
+            }));
+
+        let client = create_client(provider).await;
+
+        let result = client
+            .get_bool_details("missing-flag", true, None, None)
+            .await;
+
+        assert_eq!(result.value, true);
+        assert_eq!(result.flag_key, "missing-flag");
+        assert_eq!(result.reason, Some(EvaluationReason::Error));
+        assert_eq!(result.error_code, Some(EvaluationErrorCode::FlagNotFound));
+        assert_eq!(result.error_message, Some("flag not found".to_string()));
+    }
 
     #[spec(
         number = "1.4.10",
         text = "Methods, functions, or operations on the client MUST NOT throw exceptions, or otherwise abnormally terminate. Flag evaluation calls must always return the default value in the event of abnormal execution. Exceptions include functions or methods for the purposes for configuration or setup."
     )]
-    #[test]
-    fn evaluation_return_default_value_covered_by_result() {}
+    #[tokio::test]
+    async fn evaluation_returns_default_value_on_failure() {
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider
+            .expect_resolve_bool_value()
+            .return_const(Err(EvaluationError {
+                code: EvaluationErrorCode::FlagNotFound,
+                message: Some("flag not found".to_string()),
+            }));
+        provider
+            .expect_resolve_int_value()
+            .return_const(Err(EvaluationError {
+                code: EvaluationErrorCode::FlagNotFound,
+                message: Some("flag not found".to_string()),
+            }));
+        provider
+            .expect_resolve_float_value()
+            .return_const(Err(EvaluationError {
+                code: EvaluationErrorCode::FlagNotFound,
+                message: Some("flag not found".to_string()),
+            }));
+        provider
+            .expect_resolve_string_value()
+            .return_const(Err(EvaluationError {
+                code: EvaluationErrorCode::FlagNotFound,
+                message: Some("flag not found".to_string()),
+            }));
+        provider
+            .expect_resolve_struct_value()
+            .return_const(Err(EvaluationError {
+                code: EvaluationErrorCode::FlagNotFound,
+                message: Some("flag not found".to_string()),
+            }));
+
+        let client = create_client(provider).await;
+
+        assert!(client.get_bool_value("key", true, None, None).await);
+        assert_eq!(client.get_int_value("key", 42, None, None).await, 42);
+        assert_eq!(client.get_float_value("key", 1.5, None, None).await, 1.5);
+        assert_eq!(
+            client.get_string_value("key", "fallback", None, None).await,
+            "fallback"
+        );
+
+        let default_struct = StructValue::default().with_field("id", 7);
+        assert_eq!(
+            client
+                .get_struct_value::<StructValue>("key", default_struct.clone(), None, None)
+                .await,
+            default_struct
+        );
+
+        let default_student = Student {
+            id: 7,
+            name: "Fallback".to_string(),
+        };
+        assert_eq!(
+            client
+                .get_struct_value::<Student>("key", default_student.clone(), None, None)
+                .await,
+            default_student
+        );
+
+        let details = client.get_int_details("key", 42, None, None).await;
+        assert_eq!(details.value, 42);
+        assert_eq!(details.reason, Some(EvaluationReason::Error));
+        assert_eq!(details.error_code, Some(EvaluationErrorCode::FlagNotFound));
+        assert_eq!(details.error_message, Some("flag not found".to_string()));
+    }
+
+    struct DefaultRecordingHook {
+        seen: Arc<Mutex<Vec<Option<Value>>>>,
+    }
+
+    #[async_trait::async_trait]
+    impl Hook for DefaultRecordingHook {
+        async fn before<'a>(
+            &self,
+            context: &HookContext<'a>,
+            _hints: Option<&'a HookHints>,
+        ) -> Result<Option<EvaluationContext>, EvaluationError> {
+            self.seen
+                .lock()
+                .unwrap()
+                .push(context.default_value.clone());
+            Ok(None)
+        }
+
+        async fn after<'a>(
+            &self,
+            _context: &HookContext<'a>,
+            _details: &EvaluationDetails<Value>,
+            _hints: Option<&'a HookHints>,
+        ) -> Result<(), EvaluationError> {
+            Ok(())
+        }
+
+        async fn error<'a>(
+            &self,
+            _context: &HookContext<'a>,
+            _error: &EvaluationError,
+            _hints: Option<&'a HookHints>,
+        ) {
+        }
+
+        async fn finally<'a>(
+            &self,
+            _context: &HookContext<'a>,
+            _evaluation_details: &EvaluationDetails<Value>,
+            _hints: Option<&'a HookHints>,
+        ) {
+        }
+    }
+
+    #[spec(
+        number = "4.1.1",
+        text = "Hook context MUST provide: the flag key, flag value type, evaluation context, default value, and hook data."
+    )]
+    #[tokio::test]
+    async fn hook_sees_caller_default_value() {
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider
+            .expect_resolve_bool_value()
+            .return_const(Ok(ResolutionDetails::new(true)));
+        provider
+            .expect_resolve_string_value()
+            .return_const(Ok(ResolutionDetails::new("resolved")));
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let client = create_client(provider)
+            .await
+            .with_hook(DefaultRecordingHook {
+                seen: Arc::clone(&seen),
+            });
+
+        assert!(client.get_bool_value("flag", true, None, None).await);
+        assert_eq!(
+            client
+                .get_string_value("flag", "fallback", None, None)
+                .await,
+            "resolved"
+        );
+
+        assert_eq!(
+            *seen.lock().unwrap(),
+            vec![
+                Some(Value::Bool(true)),
+                Some(Value::String("fallback".to_string())),
+            ]
+        );
+    }
+
+    #[spec(
+        number = "2.2.1",
+        text = "The feature provider interface MUST define methods to resolve flag values, with parameters flag key (string, required), default value (boolean | number | string | structure, required) and evaluation context (optional), which returns a resolution details structure."
+    )]
+    #[tokio::test]
+    async fn provider_receives_default_value() {
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider
+            .expect_resolve_bool_value()
+            .withf(|_, default, _| *default)
+            .returning(|_, default, _| {
+                Ok(ResolutionDetails::builder()
+                    .value(default)
+                    .reason(EvaluationReason::Default)
+                    .build())
+            });
+        provider
+            .expect_resolve_int_value()
+            .withf(|_, default, _| *default == 42)
+            .returning(|_, default, _| {
+                Ok(ResolutionDetails::builder()
+                    .value(default)
+                    .reason(EvaluationReason::Default)
+                    .build())
+            });
+        provider
+            .expect_resolve_float_value()
+            .withf(|_, default, _| *default == 1.5)
+            .returning(|_, default, _| {
+                Ok(ResolutionDetails::builder()
+                    .value(default)
+                    .reason(EvaluationReason::Default)
+                    .build())
+            });
+        provider
+            .expect_resolve_string_value()
+            .withf(|_, default, _| default == "fallback")
+            .returning(|_, default, _| {
+                Ok(ResolutionDetails::builder()
+                    .value(default.to_string())
+                    .reason(EvaluationReason::Default)
+                    .build())
+            });
+        provider
+            .expect_resolve_struct_value()
+            .withf(|_, default, _| default.fields.get("id").and_then(Value::as_i64) == Some(7))
+            .returning(|_, default, _| {
+                Ok(ResolutionDetails::builder()
+                    .value(default.clone())
+                    .reason(EvaluationReason::Default)
+                    .build())
+            });
+
+        let client = create_client(provider).await;
+
+        assert!(client.get_bool_value("key", true, None, None).await);
+        let details = client.get_int_details("key", 42, None, None).await;
+        assert_eq!(details.value, 42);
+        assert_eq!(details.reason, Some(EvaluationReason::Default));
+        let details = client.get_float_details("key", 1.5, None, None).await;
+        assert_eq!(details.value, 1.5);
+        assert_eq!(details.reason, Some(EvaluationReason::Default));
+        let details = client
+            .get_string_details("key", "fallback", None, None)
+            .await;
+        assert_eq!(details.value, "fallback");
+        assert_eq!(details.reason, Some(EvaluationReason::Default));
+
+        let default_struct = StructValue::default().with_field("id", 7);
+        let details = client
+            .get_struct_details::<StructValue>("key", default_struct.clone(), None, None)
+            .await;
+        assert_eq!(details.value, default_struct);
+        assert_eq!(details.reason, Some(EvaluationReason::Default));
+    }
+
+    #[tokio::test]
+    async fn no_op_provider_returns_default_with_error_details() {
+        let client = create_client(NoOpProvider::default()).await;
+
+        assert!(client.get_bool_value("flag", true, None, None).await);
+
+        let details = client.get_bool_details("flag", true, None, None).await;
+        assert_eq!(details.value, true);
+        assert_eq!(details.reason, Some(EvaluationReason::Error));
+        assert_eq!(
+            details.error_code,
+            Some(EvaluationErrorCode::ProviderNotReady)
+        );
+        assert_eq!(
+            details.error_message,
+            Some("No-op provider is never ready".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn struct_value_type_mismatch_returns_default() {
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider
+            .expect_resolve_struct_value()
+            .return_const(Ok(ResolutionDetails::new(
+                StructValue::default().with_field("unexpected", true),
+            )));
+
+        let client = create_client(provider).await;
+
+        let default_student = Student {
+            id: 7,
+            name: "Fallback".to_string(),
+        };
+        assert_eq!(
+            client
+                .get_struct_value::<Student>("key", default_student.clone(), None, None)
+                .await,
+            default_student
+        );
+
+        let details = client
+            .get_struct_details::<Student>("key", default_student.clone(), None, None)
+            .await;
+        assert_eq!(details.value, default_student);
+        assert_eq!(details.reason, Some(EvaluationReason::Error));
+        assert_eq!(details.error_code, Some(EvaluationErrorCode::TypeMismatch));
+        assert_eq!(
+            details.error_message,
+            Some(format!(
+                "Unable to cast value to required type {}",
+                std::any::type_name::<Student>()
+            ))
+        );
+    }
+
+    #[derive(Clone, PartialEq, Debug)]
+    struct Lossy {
+        id: i64,
+        name: String,
+    }
+
+    impl From<Lossy> for StructValue {
+        fn from(value: Lossy) -> Self {
+            StructValue::default()
+                .with_field("id", value.id)
+                .with_field("name", value.name)
+        }
+    }
+
+    impl TryFrom<StructValue> for Lossy {
+        type Error = String;
+
+        fn try_from(value: StructValue) -> Result<Self, Self::Error> {
+            Ok(Lossy {
+                id: value
+                    .fields
+                    .get("id")
+                    .and_then(Value::as_i64)
+                    .unwrap_or_default(),
+                name: String::new(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn failed_struct_evaluation_returns_typed_default() {
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider
+            .expect_resolve_struct_value()
+            .return_const(Err(EvaluationError {
+                code: EvaluationErrorCode::FlagNotFound,
+                message: Some("flag not found".to_string()),
+            }));
+
+        let client = create_client(provider).await;
+
+        let default = Lossy {
+            id: 7,
+            name: "Fallback".to_string(),
+        };
+        let details = client
+            .get_struct_details::<Lossy>("key", default.clone(), None, None)
+            .await;
+        assert_eq!(details.value, default);
+        assert_eq!(details.reason, Some(EvaluationReason::Error));
+        assert_eq!(details.error_code, Some(EvaluationErrorCode::FlagNotFound));
+        assert_eq!(details.error_message, Some("flag not found".to_string()));
+    }
+
+    #[tokio::test]
+    async fn after_hook_failure_keeps_provider_metadata() {
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider
+            .expect_resolve_bool_value()
+            .return_const(Ok(ResolutionDetails::builder()
+                .value(true)
+                .flag_metadata(FlagMetadata::default().with_value("Type", "Bool"))
+                .build()));
+
+        let (hook, _, _) = ProbeHook::new(false, true);
+        let client = create_client(provider).await.with_hook(hook);
+
+        let result = client.get_bool_details("key", false, None, None).await;
+        assert!(!result.value);
+        assert_eq!(result.reason, Some(EvaluationReason::Error));
+        assert_eq!(
+            result.error_code,
+            Some(EvaluationErrorCode::General(
+                "after hook failed".to_string()
+            ))
+        );
+        assert_eq!(
+            *result.flag_metadata.values.get("Type").unwrap(),
+            "Bool".into()
+        );
+    }
+
+    #[tokio::test]
+    async fn struct_decode_failure_keeps_provider_metadata() {
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider
+            .expect_resolve_struct_value()
+            .return_const(Ok(ResolutionDetails::builder()
+                .value(StructValue::default().with_field("unexpected", true))
+                .flag_metadata(FlagMetadata::default().with_value("Type", "Student"))
+                .build()));
+
+        let client = create_client(provider).await;
+
+        let default_student = Student {
+            id: 7,
+            name: "Fallback".to_string(),
+        };
+        let details = client
+            .get_struct_details::<Student>("key", default_student.clone(), None, None)
+            .await;
+        assert_eq!(details.value, default_student);
+        assert_eq!(details.reason, Some(EvaluationReason::Error));
+        assert_eq!(details.error_code, Some(EvaluationErrorCode::TypeMismatch));
+        assert_eq!(
+            *details.flag_metadata.values.get("Type").unwrap(),
+            "Student".into()
+        );
+    }
 
     #[spec(
         number = "1.4.14",
@@ -771,7 +1348,7 @@ mod tests {
 
         let client = create_client(provider).await;
 
-        let result = client.get_bool_details("", None, None).await.unwrap();
+        let result = client.get_bool_details("", false, None, None).await;
 
         assert_eq!(
             *result.flag_metadata.values.get("Type").unwrap(),
@@ -812,6 +1389,386 @@ mod tests {
         let client = client.with_logging_hook(false);
 
         assert_eq!(client.client_hooks.len(), 1);
+    }
+
+    type FinallySeen = Arc<Mutex<Vec<EvaluationDetails<Value>>>>;
+    type Stages = Arc<Mutex<Vec<String>>>;
+
+    struct ProbeHook {
+        fail_before: bool,
+        fail_after: bool,
+        finally_seen: FinallySeen,
+        stages: Stages,
+    }
+
+    impl ProbeHook {
+        fn new(fail_before: bool, fail_after: bool) -> (Self, FinallySeen, Stages) {
+            let seen = Arc::new(Mutex::new(Vec::new()));
+            let stages = Arc::new(Mutex::new(Vec::new()));
+            (
+                ProbeHook {
+                    fail_before,
+                    fail_after,
+                    finally_seen: Arc::clone(&seen),
+                    stages: Arc::clone(&stages),
+                },
+                seen,
+                stages,
+            )
+        }
+
+        fn failure(stage: &str) -> EvaluationError {
+            EvaluationError {
+                code: EvaluationErrorCode::General(format!("{stage} hook failed")),
+                message: Some(format!("{stage} hook failed")),
+            }
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl Hook for ProbeHook {
+        async fn before<'a>(
+            &self,
+            _context: &HookContext<'a>,
+            _hints: Option<&'a HookHints>,
+        ) -> Result<Option<EvaluationContext>, EvaluationError> {
+            self.stages.lock().unwrap().push("before".to_string());
+            if self.fail_before {
+                Err(Self::failure("before"))
+            } else {
+                Ok(None)
+            }
+        }
+
+        async fn after<'a>(
+            &self,
+            _context: &HookContext<'a>,
+            _details: &EvaluationDetails<Value>,
+            _hints: Option<&'a HookHints>,
+        ) -> Result<(), EvaluationError> {
+            self.stages.lock().unwrap().push("after".to_string());
+            if self.fail_after {
+                Err(Self::failure("after"))
+            } else {
+                Ok(())
+            }
+        }
+
+        async fn error<'a>(
+            &self,
+            _context: &HookContext<'a>,
+            error: &EvaluationError,
+            _hints: Option<&'a HookHints>,
+        ) {
+            self.stages
+                .lock()
+                .unwrap()
+                .push(format!("error {:?}", error.code));
+        }
+
+        async fn finally<'a>(
+            &self,
+            _context: &HookContext<'a>,
+            evaluation_details: &EvaluationDetails<Value>,
+            _hints: Option<&'a HookHints>,
+        ) {
+            self.stages.lock().unwrap().push(format!(
+                "finally {:?} {:?}",
+                evaluation_details.reason, evaluation_details.error_code
+            ));
+            self.finally_seen
+                .lock()
+                .unwrap()
+                .push(evaluation_details.clone());
+        }
+    }
+
+    fn int_provider(
+        result: Result<ResolutionDetails<i64>, EvaluationError>,
+    ) -> MockFeatureProvider {
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider.expect_resolve_int_value().return_const(result);
+        provider
+    }
+
+    #[tokio::test]
+    async fn after_hook_failure_returns_supplied_default_not_type_default() {
+        let (hook, finally_seen, _) = ProbeHook::new(false, true);
+        let client = create_client(int_provider(Ok(ResolutionDetails::new(100_i64))))
+            .await
+            .with_hook(hook);
+
+        let details = client.get_int_details("key", 42, None, None).await;
+        assert_eq!(details.value, 42);
+        assert_eq!(details.reason, Some(EvaluationReason::Error));
+        assert_eq!(
+            details.error_code,
+            Some(EvaluationErrorCode::General(
+                "after hook failed".to_string()
+            ))
+        );
+        assert_eq!(details.error_message, Some("after hook failed".to_string()));
+
+        let seen = finally_seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].value, Value::Int(42));
+        assert_eq!(seen[0].reason, Some(EvaluationReason::Error));
+        assert_eq!(
+            seen[0].error_code,
+            Some(EvaluationErrorCode::General(
+                "after hook failed".to_string()
+            ))
+        );
+        assert_eq!(seen[0].error_message, Some("after hook failed".to_string()));
+    }
+
+    #[tokio::test]
+    async fn before_hook_failure_details_carry_default_and_error() {
+        let (hook, finally_seen, _) = ProbeHook::new(true, false);
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider.expect_resolve_int_value().never();
+        let client = create_client(provider).await.with_hook(hook);
+
+        let details = client.get_int_details("key", 42, None, None).await;
+        assert_eq!(details.value, 42);
+        assert_eq!(details.reason, Some(EvaluationReason::Error));
+        assert_eq!(
+            details.error_code,
+            Some(EvaluationErrorCode::General(
+                "before hook failed".to_string()
+            ))
+        );
+        assert_eq!(
+            details.error_message,
+            Some("before hook failed".to_string())
+        );
+
+        let seen = finally_seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].value, Value::Int(42));
+        assert_eq!(
+            seen[0].error_code,
+            Some(EvaluationErrorCode::General(
+                "before hook failed".to_string()
+            ))
+        );
+        assert_eq!(
+            seen[0].error_message,
+            Some("before hook failed".to_string())
+        );
+    }
+
+    #[tokio::test]
+    async fn provider_failure_finally_sees_supplied_default() {
+        let (hook, finally_seen, _) = ProbeHook::new(false, false);
+        let client = create_client(int_provider(Err(EvaluationError {
+            code: EvaluationErrorCode::FlagNotFound,
+            message: Some("flag not found".to_string()),
+        })))
+        .await
+        .with_hook(hook);
+
+        assert_eq!(client.get_int_value("key", 42, None, None).await, 42);
+
+        let seen = finally_seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].value, Value::Int(42));
+        assert_eq!(seen[0].error_code, Some(EvaluationErrorCode::FlagNotFound));
+        assert_eq!(seen[0].error_message, Some("flag not found".to_string()));
+    }
+
+    #[tokio::test]
+    async fn successful_evaluation_has_no_error_fields() {
+        let client = create_client(int_provider(Ok(ResolutionDetails::new(100_i64)))).await;
+
+        let details = client.get_int_details("key", 42, None, None).await;
+        assert_eq!(details.value, 100);
+        assert_eq!(details.error_code, None);
+        assert_eq!(details.error_message, None);
+    }
+
+    #[tokio::test]
+    async fn struct_after_hook_failure_keeps_metadata_and_typed_default() {
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider
+            .expect_resolve_struct_value()
+            .return_const(Ok(ResolutionDetails::builder()
+                .value(
+                    StructValue::default()
+                        .with_field("id", 100)
+                        .with_field("name", "Alex"),
+                )
+                .flag_metadata(FlagMetadata::default().with_value("Type", "Student"))
+                .build()));
+
+        let (hook, _, _) = ProbeHook::new(false, true);
+        let client = create_client(provider).await.with_hook(hook);
+
+        let default_student = Student {
+            id: 7,
+            name: "Fallback".to_string(),
+        };
+        let details = client
+            .get_struct_details::<Student>("key", default_student.clone(), None, None)
+            .await;
+        assert_eq!(details.value, default_student);
+        assert_eq!(details.reason, Some(EvaluationReason::Error));
+        assert_eq!(
+            details.error_code,
+            Some(EvaluationErrorCode::General(
+                "after hook failed".to_string()
+            ))
+        );
+        assert_eq!(details.error_message, Some("after hook failed".to_string()));
+        assert_eq!(
+            *details.flag_metadata.values.get("Type").unwrap(),
+            "Student".into()
+        );
+    }
+
+    #[tokio::test]
+    async fn struct_decode_failure_runs_error_hooks() {
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider
+            .expect_resolve_struct_value()
+            .return_const(Ok(ResolutionDetails::builder()
+                .value(StructValue::default().with_field("unexpected", true))
+                .flag_metadata(FlagMetadata::default().with_value("Type", "Student"))
+                .build()));
+
+        let (hook, finally_seen, stages) = ProbeHook::new(false, false);
+        let client = create_client(provider).await.with_hook(hook);
+
+        let default_student = Student {
+            id: 7,
+            name: "Fallback".to_string(),
+        };
+        let details = client
+            .get_struct_details::<Student>("key", default_student.clone(), None, None)
+            .await;
+
+        assert_eq!(details.value, default_student);
+        assert_eq!(details.reason, Some(EvaluationReason::Error));
+        assert_eq!(details.error_code, Some(EvaluationErrorCode::TypeMismatch));
+        assert_eq!(
+            *details.flag_metadata.values.get("Type").unwrap(),
+            "Student".into()
+        );
+        assert_eq!(
+            *stages.lock().unwrap(),
+            vec![
+                "before".to_string(),
+                "error TypeMismatch".to_string(),
+                "finally Some(Error) Some(TypeMismatch)".to_string(),
+            ]
+        );
+        let seen = finally_seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(
+            seen[0].value,
+            Value::Struct(
+                StructValue::default()
+                    .with_field("id", 7)
+                    .with_field("name", "Fallback")
+            )
+        );
+        assert_eq!(
+            *seen[0].flag_metadata.values.get("Type").unwrap(),
+            "Student".into()
+        );
+    }
+
+    #[derive(Clone, PartialEq, Debug)]
+    struct Flaky {
+        id: i64,
+    }
+
+    static FLAKY_DECODE_COUNT: std::sync::atomic::AtomicUsize =
+        std::sync::atomic::AtomicUsize::new(0);
+
+    impl From<Flaky> for StructValue {
+        fn from(value: Flaky) -> Self {
+            StructValue::default().with_field("id", value.id)
+        }
+    }
+
+    impl TryFrom<StructValue> for Flaky {
+        type Error = String;
+
+        fn try_from(value: StructValue) -> Result<Self, Self::Error> {
+            let count = FLAKY_DECODE_COUNT.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            if count > 0 {
+                return Err("second decode failed".to_string());
+            }
+            Ok(Flaky {
+                id: value
+                    .fields
+                    .get("id")
+                    .and_then(Value::as_i64)
+                    .ok_or("id is not a valid number")?,
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn struct_value_is_decoded_once() {
+        FLAKY_DECODE_COUNT.store(0, std::sync::atomic::Ordering::SeqCst);
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider
+            .expect_resolve_struct_value()
+            .return_const(Ok(ResolutionDetails::new(
+                StructValue::default().with_field("id", 100),
+            )));
+
+        let (hook, finally_seen, stages) = ProbeHook::new(false, false);
+        let client = create_client(provider).await.with_hook(hook);
+
+        let details = client
+            .get_struct_details::<Flaky>("key", Flaky { id: 7 }, None, None)
+            .await;
+
+        assert_eq!(details.value, Flaky { id: 100 });
+        assert_eq!(details.error_code, None);
+        assert_eq!(
+            FLAKY_DECODE_COUNT.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(
+            *stages.lock().unwrap(),
+            vec![
+                "before".to_string(),
+                "after".to_string(),
+                "finally None None".to_string(),
+            ]
+        );
+        let seen = finally_seen.lock().unwrap();
+        assert_eq!(seen.len(), 1);
+        assert_eq!(seen[0].error_code, None);
     }
 
     fn create_default_client() -> Client {

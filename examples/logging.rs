@@ -15,7 +15,7 @@ async fn main() {
 
     let eval = EvaluationOptions::default();
     let _ = client
-        .get_bool_details("my_feature", None, Some(&eval))
+        .get_bool_details("my_feature", false, None, Some(&eval))
         .await;
 }
 
