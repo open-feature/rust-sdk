@@ -110,8 +110,12 @@ impl OpenFeature {
     /// Clients created before the shutdown keep working and resolve flags with the no-op provider.
     pub async fn shutdown(&mut self) {
         self.provider_registry.clear().await;
-        self.hooks.get_mut().await.clear();
-        *self.evaluation_context.get_mut().await = EvaluationContext::default();
+        // Take the old hooks and context out under the locks and drop them after releasing the
+        // locks, so that their `Drop` can still evaluate flags.
+        let hooks = std::mem::take(&mut *self.hooks.get_mut().await);
+        let evaluation_context = std::mem::take(&mut *self.evaluation_context.get_mut().await);
+        drop(hooks);
+        drop(evaluation_context);
     }
 }
 
@@ -437,6 +441,92 @@ mod tests {
         for client in [&client, &api.create_client()] {
             assert_eq!(client.get_int_value("key", None, None).await, Ok(100));
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shutdown_drops_hooks_and_context_after_releasing_the_locks() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        /// Records whether the global hooks and context could be read while it was dropped.
+        struct DropProbe {
+            hooks: GlobalHooks,
+            evaluation_context: GlobalEvaluationContext,
+            readable_on_drop: Arc<AtomicBool>,
+        }
+
+        impl Drop for DropProbe {
+            fn drop(&mut self) {
+                let readable = tokio::task::block_in_place(|| {
+                    tokio::runtime::Handle::current().block_on(async {
+                        tokio::time::timeout(std::time::Duration::from_millis(100), async {
+                            drop(self.hooks.get().await);
+                            drop(self.evaluation_context.get().await);
+                        })
+                        .await
+                        .is_ok()
+                    })
+                });
+                self.readable_on_drop.store(readable, Ordering::SeqCst);
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl Hook for DropProbe {
+            async fn before<'a>(
+                &self,
+                _context: &HookContext<'a>,
+                _hints: Option<&'a HookHints>,
+            ) -> Result<Option<EvaluationContext>, EvaluationError> {
+                Ok(None)
+            }
+
+            async fn after<'a>(
+                &self,
+                _context: &HookContext<'a>,
+                _details: &EvaluationDetails<Value>,
+                _hints: Option<&'a HookHints>,
+            ) -> Result<(), EvaluationError> {
+                Ok(())
+            }
+
+            async fn error<'a>(
+                &self,
+                _context: &HookContext<'a>,
+                _error: &EvaluationError,
+                _hints: Option<&'a HookHints>,
+            ) {
+            }
+
+            async fn finally<'a>(
+                &self,
+                _context: &HookContext<'a>,
+                _details: &EvaluationDetails<Value>,
+                _hints: Option<&'a HookHints>,
+            ) {
+            }
+        }
+
+        let mut api = OpenFeature::default();
+        let hook_readable = Arc::new(AtomicBool::new(false));
+        let context_readable = Arc::new(AtomicBool::new(false));
+        api.add_hook(DropProbe {
+            hooks: api.hooks.clone(),
+            evaluation_context: api.evaluation_context.clone(),
+            readable_on_drop: hook_readable.clone(),
+        })
+        .await;
+        let probe = Arc::new(DropProbe {
+            hooks: api.hooks.clone(),
+            evaluation_context: api.evaluation_context.clone(),
+            readable_on_drop: context_readable.clone(),
+        });
+        api.set_evaluation_context(EvaluationContext::default().with_custom_field("probe", probe))
+            .await;
+
+        api.shutdown().await;
+
+        assert!(hook_readable.load(Ordering::SeqCst));
+        assert!(context_readable.load(Ordering::SeqCst));
     }
 
     #[tokio::test]
