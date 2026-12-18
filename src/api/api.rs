@@ -104,7 +104,7 @@ impl OpenFeature {
         )
     }
 
-    /// Drops all the registered providers and restores the no-op default provider, and removes
+    /// Removes all the registered providers and restores the no-op default provider, and removes
     /// the global hooks and evaluation context.
     ///
     /// Clients created before the shutdown keep working and resolve flags with the no-op provider.
