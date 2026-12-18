@@ -308,7 +308,9 @@ impl Client {
 
         let default: Value = T::default().into();
 
-        let global_hooks = self.global_hooks.get().await;
+        // INFO: Copy the global hooks so that no lock is held while hooks run. A hook can then
+        // call `OpenFeature::shutdown`, which clears the global hooks.
+        let global_hooks = self.global_hooks.get().await.clone();
         let client_hooks = &self.client_hooks[..];
         let invocation_hooks: &[HookWrapper] = evaluation_options
             .map(|options| options.hooks.as_ref())

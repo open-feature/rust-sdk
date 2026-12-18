@@ -122,7 +122,8 @@ mod tests {
     use super::*;
     use crate::{
         provider::{MockFeatureProvider, NoOpProvider, ResolutionDetails},
-        EvaluationContextFieldValue, EvaluationErrorCode, MockHook,
+        EvaluationContextFieldValue, EvaluationDetails, EvaluationError, EvaluationErrorCode,
+        HookContext, HookHints, MockHook, Value,
     };
     use mockall::predicate;
     use spec::spec;
@@ -434,6 +435,67 @@ mod tests {
         assert_eq!(
             api.create_client().get_int_value("key", None, None).await,
             Ok(100)
+        );
+    }
+
+    #[tokio::test]
+    async fn shutdown_from_hook_during_evaluation() {
+        struct ShutdownHook(Arc<RwLock<OpenFeature>>);
+
+        #[async_trait::async_trait]
+        impl Hook for ShutdownHook {
+            async fn before<'a>(
+                &self,
+                _context: &HookContext<'a>,
+                _hints: Option<&'a HookHints>,
+            ) -> Result<Option<EvaluationContext>, EvaluationError> {
+                self.0.write().await.shutdown().await;
+                Ok(None)
+            }
+
+            async fn after<'a>(
+                &self,
+                _context: &HookContext<'a>,
+                _details: &EvaluationDetails<Value>,
+                _hints: Option<&'a HookHints>,
+            ) -> Result<(), EvaluationError> {
+                Ok(())
+            }
+
+            async fn error<'a>(
+                &self,
+                _context: &HookContext<'a>,
+                _error: &EvaluationError,
+                _hints: Option<&'a HookHints>,
+            ) {
+            }
+
+            async fn finally<'a>(
+                &self,
+                _context: &HookContext<'a>,
+                _details: &EvaluationDetails<Value>,
+                _hints: Option<&'a HookHints>,
+            ) {
+            }
+        }
+
+        let api = Arc::new(RwLock::new(OpenFeature::default()));
+        let client = api
+            .read()
+            .await
+            .create_client()
+            .with_hook(ShutdownHook(api.clone()));
+
+        // The evaluation holds no API lock, so the hook can shut the API down.
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client.get_int_value("key", None, None),
+        )
+        .await
+        .expect("shutdown from a hook must not deadlock");
+        assert_eq!(
+            result.unwrap_err().code,
+            EvaluationErrorCode::ProviderNotReady
         );
     }
 
