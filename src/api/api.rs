@@ -416,6 +416,7 @@ mod tests {
                 .with_custom_field("key", "value"),
         )
         .await;
+        let client = api.create_client();
 
         api.shutdown().await;
 
@@ -432,10 +433,10 @@ mod tests {
             .return_const(Ok(ResolutionDetails::new(100)));
         api.set_provider(provider).await;
 
-        assert_eq!(
-            api.create_client().get_int_value("key", None, None).await,
-            Ok(100)
-        );
+        // Clients created before and after the shutdown share the reset state.
+        for client in [&client, &api.create_client()] {
+            assert_eq!(client.get_int_value("key", None, None).await, Ok(100));
+        }
     }
 
     #[tokio::test]
