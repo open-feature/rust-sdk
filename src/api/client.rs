@@ -622,7 +622,7 @@ mod tests {
     async fn get_value() {
         // Test bool.
         let mut provider = MockFeatureProvider::new();
-        provider.expect_initialize().returning(|_| {});
+        provider.expect_initialize().returning(|_| Ok(()));
         provider.expect_hooks().return_const(vec![]);
         provider
             .expect_metadata()
@@ -726,7 +726,7 @@ mod tests {
     #[tokio::test]
     async fn get_details() {
         let mut provider = MockFeatureProvider::new();
-        provider.expect_initialize().returning(|_| {});
+        provider.expect_initialize().returning(|_| Ok(()));
         provider.expect_hooks().return_const(vec![]);
         provider
             .expect_metadata()
@@ -782,7 +782,7 @@ mod tests {
     #[tokio::test]
     async fn get_details_flag_metadata() {
         let mut provider = MockFeatureProvider::new();
-        provider.expect_initialize().returning(|_| {});
+        provider.expect_initialize().returning(|_| Ok(()));
         provider.expect_hooks().return_const(vec![]);
         provider
             .expect_metadata()
@@ -818,7 +818,7 @@ mod tests {
     #[tokio::test]
     async fn with_hook() {
         let mut provider = MockFeatureProvider::new();
-        provider.expect_initialize().returning(|_| {});
+        provider.expect_initialize().returning(|_| Ok(()));
 
         let client = create_client(provider).await;
 
@@ -830,7 +830,7 @@ mod tests {
     #[tokio::test]
     async fn with_logging_hook() {
         let mut provider = MockFeatureProvider::new();
-        provider.expect_initialize().returning(|_| {});
+        provider.expect_initialize().returning(|_| Ok(()));
 
         let client = create_client(provider).await;
 
@@ -944,7 +944,10 @@ mod tests {
 
     async fn create_client(provider: impl FeatureProvider) -> Client {
         let provider_registry = ProviderRegistry::default();
-        provider_registry.set_named("custom", provider).await;
+        provider_registry
+            .set_named("custom", provider)
+            .await
+            .unwrap();
 
         Client::new(
             "custom",

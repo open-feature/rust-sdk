@@ -3,7 +3,7 @@ use std::sync::OnceLock;
 use tokio::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use crate::{
-    provider::{FeatureProvider, ProviderMetadata},
+    provider::{FeatureProvider, ProviderError, ProviderMetadata, ProviderStatus},
     Client, EvaluationContext, Hook, HookWrapper,
 };
 
@@ -50,13 +50,43 @@ impl OpenFeature {
     }
 
     /// Set the default provider.
+    ///
+    /// The provider's `initialize` function runs first, and the current default provider keeps
+    /// serving evaluations until it returns. This function returns after `initialize` returns. If
+    /// initialization fails, the provider is still set, with an ERROR status, and the error is
+    /// logged at warn level. Use [`Self::set_provider_and_wait`] to get the initialization error.
     pub async fn set_provider<T: FeatureProvider>(&mut self, provider: T) {
-        self.provider_registry.set_default(provider).await;
+        let _ = self.provider_registry.set_default(provider).await;
+    }
+
+    /// Set the default provider and return the result of its `initialize` function.
+    ///
+    /// The provider is set whatever the result, with a READY status on success and an ERROR status
+    /// on failure. If this future is dropped before `initialize` returns, the provider is not set.
+    pub async fn set_provider_and_wait<T: FeatureProvider>(
+        &mut self,
+        provider: T,
+    ) -> Result<(), ProviderError> {
+        self.provider_registry.set_default(provider).await
     }
 
     /// Bind the given `provider` to the corresponding `name`.
+    ///
+    /// Initialization works as for [`Self::set_provider`].
     pub async fn set_named_provider<T: FeatureProvider>(&mut self, name: &str, provider: T) {
-        self.provider_registry.set_named(name, provider).await;
+        let _ = self.provider_registry.set_named(name, provider).await;
+    }
+
+    /// Bind the given `provider` to the corresponding `name` and return the result of its
+    /// `initialize` function.
+    ///
+    /// Initialization works as for [`Self::set_provider_and_wait`].
+    pub async fn set_named_provider_and_wait<T: FeatureProvider>(
+        &mut self,
+        name: &str,
+        provider: T,
+    ) -> Result<(), ProviderError> {
+        self.provider_registry.set_named(name, provider).await
     }
 
     /// Add a new hook to the global list of hooks.
@@ -81,6 +111,22 @@ impl OpenFeature {
             .get_named(name)
             .await
             .map(|provider| provider.get().metadata().clone())
+    }
+
+    /// Return the status of the default (unnamed) provider.
+    ///
+    /// Until the SDK supports provider events, this is the status recorded from the result of the
+    /// provider's last `initialize` call.
+    pub async fn provider_status(&self) -> ProviderStatus {
+        self.provider_registry.get_default().await.status()
+    }
+
+    /// Return the status of the named provider, if a provider is bound to this name.
+    pub async fn named_provider_status(&self, name: &str) -> Option<ProviderStatus> {
+        self.provider_registry
+            .get_named(name)
+            .await
+            .map(|provider| provider.status())
     }
 
     /// Create a new client with default name.
@@ -117,7 +163,7 @@ mod tests {
     use super::*;
     use crate::{
         provider::{MockFeatureProvider, NoOpProvider, ResolutionDetails},
-        EvaluationContextFieldValue,
+        EvaluationContextFieldValue, EvaluationErrorCode,
     };
     use mockall::predicate;
     use spec::spec;
@@ -168,7 +214,7 @@ mod tests {
 
         // Set the new provider and ensure the value comes from it.
         let mut provider = MockFeatureProvider::new();
-        provider.expect_initialize().returning(|_| {});
+        provider.expect_initialize().returning(|_| Ok(()));
         provider.expect_hooks().return_const(vec![]);
         provider
             .expect_metadata()
@@ -192,7 +238,7 @@ mod tests {
     #[tokio::test]
     async fn set_provider_invoke_initialize() {
         let mut provider = MockFeatureProvider::new();
-        provider.expect_initialize().returning(|_| {}).once();
+        provider.expect_initialize().returning(|_| Ok(())).once();
 
         let mut api = OpenFeature::default();
         api.set_provider(provider).await;
@@ -219,7 +265,7 @@ mod tests {
 
         // Bind provider to the same name.
         let mut provider = MockFeatureProvider::new();
-        provider.expect_initialize().returning(|_| {});
+        provider.expect_initialize().returning(|_| Ok(()));
         provider.expect_hooks().return_const(vec![]);
         provider
             .expect_metadata()
@@ -266,7 +312,7 @@ mod tests {
         let mut api = OpenFeature::default();
 
         let mut default_provider = MockFeatureProvider::new();
-        default_provider.expect_initialize().returning(|_| {});
+        default_provider.expect_initialize().returning(|_| Ok(()));
         default_provider.expect_hooks().return_const(vec![]);
         default_provider
             .expect_metadata()
@@ -276,7 +322,7 @@ mod tests {
             .return_const(Ok(ResolutionDetails::new(100)));
 
         let mut named_provider = MockFeatureProvider::new();
-        named_provider.expect_initialize().returning(|_| {});
+        named_provider.expect_initialize().returning(|_| Ok(()));
         named_provider.expect_hooks().return_const(vec![]);
         named_provider
             .expect_metadata()
@@ -306,16 +352,96 @@ mod tests {
     fn get_client_not_throw_checked_by_type_system() {}
 
     #[spec(
-        number = "1.1.8",
-        text = "The API SHOULD provide functions to set a provider and wait for the initialize function to return or throw."
+        number = "1.1.2.4",
+        text = "The API SHOULD provide functions to set a provider and wait for initialize to terminate and its resulting lifecycle event to be processed."
     )]
     #[tokio::test]
-    async fn set_provider_should_block() {
+    async fn set_provider_and_wait() {
         let mut api = OpenFeature::default();
-        api.set_provider(NoOpProvider::default()).await;
+        assert_eq!(api.provider_status().await, ProviderStatus::NotReady);
 
-        api.set_named_provider("named", NoOpProvider::default())
-            .await;
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| Ok(()));
+        assert_eq!(api.set_provider_and_wait(provider).await, Ok(()));
+        assert_eq!(api.provider_status().await, ProviderStatus::Ready);
+
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| Ok(()));
+        assert_eq!(
+            api.set_named_provider_and_wait("named", provider).await,
+            Ok(())
+        );
+        assert_eq!(
+            api.named_provider_status("named").await,
+            Some(ProviderStatus::Ready)
+        );
+        assert_eq!(api.named_provider_status("unknown").await, None);
+    }
+
+    #[spec(
+        number = "2.4.2.1",
+        text = "If the provider's initialize function fails to render the provider ready to evaluate flags, it SHOULD abnormally terminate."
+    )]
+    #[tokio::test]
+    async fn set_provider_and_wait_returns_initialization_error() {
+        let error = ProviderError::builder()
+            .code(EvaluationErrorCode::ProviderNotReady)
+            .message("no configuration")
+            .build();
+
+        let mut api = OpenFeature::default();
+
+        let mut provider = MockFeatureProvider::new();
+        let returned = error.clone();
+        provider
+            .expect_initialize()
+            .returning(move |_| Err(returned.clone()));
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::new("failing"));
+        assert_eq!(
+            api.set_provider_and_wait(provider).await,
+            Err(error.clone())
+        );
+
+        // The provider is set with an ERROR status.
+        assert_eq!(api.provider_metadata().await.name, "failing");
+        assert_eq!(api.provider_status().await, ProviderStatus::Error);
+
+        let mut provider = MockFeatureProvider::new();
+        let returned = error.clone();
+        provider
+            .expect_initialize()
+            .returning(move |_| Err(returned.clone()));
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::new("failing"));
+        assert_eq!(
+            api.set_named_provider_and_wait("named", provider).await,
+            Err(error)
+        );
+        assert_eq!(
+            api.named_provider_status("named").await,
+            Some(ProviderStatus::Error)
+        );
+    }
+
+    #[tokio::test]
+    async fn set_provider_records_initialization_error() {
+        let mut api = OpenFeature::default();
+
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {
+            Err(ProviderError::builder()
+                .code(EvaluationErrorCode::ProviderNotReady)
+                .build())
+        });
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::new("failing"));
+        api.set_provider(provider).await;
+
+        assert_eq!(api.provider_status().await, ProviderStatus::Error);
     }
 
     #[spec(
@@ -342,7 +468,7 @@ mod tests {
     async fn evaluation_context() {
         // Setup expectations for different evaluation contexts.
         let mut provider = MockFeatureProvider::new();
-        provider.expect_initialize().returning(|_| {});
+        provider.expect_initialize().returning(|_| Ok(()));
         provider.expect_hooks().return_const(vec![]);
         provider
             .expect_metadata()
