@@ -56,6 +56,36 @@ jobs:
       - name: Check code quality
         run: cargo clippy -- -D warnings
 
+  # Runs the OpenFeature Gherkin suite. It fails when the number of passing scenarios differs
+  # from EXPECTED_PASSED in tests/conformance/main.rs.
+  conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+
+      - name: Run Gherkin conformance suite
+        shell: bash
+        run: |
+          set +e
+          cargo test --features serde_json --test conformance 2>&1 | tee conformance.log
+          status=${PIPESTATUS[0]}
+          {
+            echo '### OpenFeature Gherkin conformance'
+            echo '```'
+            awk '/^\[Summary\]/{p=1} /^error: test failed/{exit} p' conformance.log
+            echo '```'
+            echo '#### Failed steps'
+            echo '```'
+            grep '✘' conformance.log | sed 's/^ *✘ *//' | sort | uniq -c | sort -rn
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
   msrv:
     runs-on: ubuntu-latest
     steps:

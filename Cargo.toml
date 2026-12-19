@@ -26,6 +26,8 @@ typed-builder = "0.22.0"
 log = { package = "log", version = "0.4", optional = true }
 
 [dev-dependencies]
+cel-interpreter = { version = "0.10", default-features = false }
+cucumber = "0.23"
 env_logger = "0.11.5"
 structured-logger = "1.0.3"
 spec = { path = "spec" }
@@ -36,3 +38,10 @@ default = ["test-util", "dep:log"]
 test-util = ["dep:mockall"]
 serde_json = ["dep:serde_json"]
 structured-logging = ["log?/kv"]
+
+# OpenFeature Gherkin conformance suite (tests/conformance/features, copied from open-feature/spec).
+[[test]]
+name = "conformance"
+path = "tests/conformance/main.rs"
+harness = false
+required-features = ["serde_json"]
