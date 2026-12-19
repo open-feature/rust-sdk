@@ -104,9 +104,18 @@ impl OpenFeature {
         )
     }
 
-    /// Drops all the registered providers.
+    /// Removes all the registered providers and restores the no-op default provider, and removes
+    /// the global hooks and evaluation context.
+    ///
+    /// Clients created before the shutdown keep working and resolve flags with the no-op provider.
     pub async fn shutdown(&mut self) {
         self.provider_registry.clear().await;
+        // Take the old hooks and context out under the locks and drop them after releasing the
+        // locks, so that their `Drop` can still evaluate flags.
+        let hooks = std::mem::take(&mut *self.hooks.get_mut().await);
+        let evaluation_context = std::mem::take(&mut *self.evaluation_context.get_mut().await);
+        drop(hooks);
+        drop(evaluation_context);
     }
 }
 
@@ -117,7 +126,8 @@ mod tests {
     use super::*;
     use crate::{
         provider::{MockFeatureProvider, NoOpProvider, ResolutionDetails},
-        EvaluationContextFieldValue,
+        EvaluationContextFieldValue, EvaluationDetails, EvaluationError, EvaluationErrorCode,
+        HookContext, HookHints, MockHook, Value,
     };
     use mockall::predicate;
     use spec::spec;
@@ -328,6 +338,256 @@ mod tests {
         api.set_provider(NoOpProvider::default()).await;
 
         api.shutdown().await;
+    }
+
+    #[spec(
+        number = "1.6.2",
+        text = "The API's shutdown function MUST reset all state of the API, removing all hooks, event handlers, evaluation context, transaction context propagators, and providers."
+    )]
+    #[tokio::test]
+    async fn evaluate_after_shutdown() {
+        let mut api = OpenFeature::default();
+
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider
+            .expect_resolve_int_value()
+            .return_const(Ok(ResolutionDetails::new(100)));
+        api.set_provider(provider).await;
+        api.set_named_provider("named", NoOpProvider::default())
+            .await;
+
+        let client = api.create_client();
+        let named_client = api.create_named_client("named");
+        assert_eq!(client.get_int_value("key", None, None).await, Ok(100));
+
+        api.shutdown().await;
+
+        // Evaluations fall back to the no-op provider instead of panicking.
+        for client in [&client, &named_client, &api.create_client()] {
+            assert_eq!(
+                client
+                    .get_int_value("key", None, None)
+                    .await
+                    .unwrap_err()
+                    .code,
+                EvaluationErrorCode::ProviderNotReady
+            );
+        }
+        assert_eq!(api.provider_metadata().await.name, "No-op Provider");
+        assert!(api.named_provider_metadata("named").await.is_none());
+
+        // A provider registered after the shutdown replaces the no-op default.
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider
+            .expect_resolve_int_value()
+            .return_const(Ok(ResolutionDetails::new(200)));
+        api.set_provider(provider).await;
+        assert_eq!(client.get_int_value("key", None, None).await, Ok(200));
+
+        // Shutting down again is safe.
+        api.shutdown().await;
+        api.shutdown().await;
+        assert_eq!(api.provider_metadata().await.name, "No-op Provider");
+    }
+
+    #[spec(
+        number = "1.6.2",
+        text = "The API's shutdown function MUST reset all state of the API, removing all hooks, event handlers, evaluation context, transaction context propagators, and providers."
+    )]
+    #[tokio::test]
+    async fn shutdown_resets_hooks_and_evaluation_context() {
+        let mut api = OpenFeature::default();
+
+        let mut hook = MockHook::new();
+        hook.expect_before().never();
+        hook.expect_after().never();
+        hook.expect_error().never();
+        hook.expect_finally().never();
+        api.add_hook(hook).await;
+        api.set_evaluation_context(
+            EvaluationContext::default()
+                .with_targeting_key("user")
+                .with_custom_field("key", "value"),
+        )
+        .await;
+        let client = api.create_client();
+
+        api.shutdown().await;
+
+        // The provider sees an empty context, and the removed hook is not called.
+        let mut provider = MockFeatureProvider::new();
+        provider.expect_initialize().returning(|_| {});
+        provider.expect_hooks().return_const(vec![]);
+        provider
+            .expect_metadata()
+            .return_const(ProviderMetadata::default());
+        provider
+            .expect_resolve_int_value()
+            .withf(|_, context| *context == EvaluationContext::default())
+            .return_const(Ok(ResolutionDetails::new(100)));
+        api.set_provider(provider).await;
+
+        // Clients created before and after the shutdown share the reset state.
+        for client in [&client, &api.create_client()] {
+            assert_eq!(client.get_int_value("key", None, None).await, Ok(100));
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn shutdown_drops_hooks_and_context_after_releasing_the_locks() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        /// Records whether the global hooks and context could be read while it was dropped.
+        struct DropProbe {
+            hooks: GlobalHooks,
+            evaluation_context: GlobalEvaluationContext,
+            readable_on_drop: Arc<AtomicBool>,
+        }
+
+        impl Drop for DropProbe {
+            fn drop(&mut self) {
+                let readable = tokio::task::block_in_place(|| {
+                    tokio::runtime::Handle::current().block_on(async {
+                        tokio::time::timeout(std::time::Duration::from_millis(100), async {
+                            drop(self.hooks.get().await);
+                            drop(self.evaluation_context.get().await);
+                        })
+                        .await
+                        .is_ok()
+                    })
+                });
+                self.readable_on_drop.store(readable, Ordering::SeqCst);
+            }
+        }
+
+        #[async_trait::async_trait]
+        impl Hook for DropProbe {
+            async fn before<'a>(
+                &self,
+                _context: &HookContext<'a>,
+                _hints: Option<&'a HookHints>,
+            ) -> Result<Option<EvaluationContext>, EvaluationError> {
+                Ok(None)
+            }
+
+            async fn after<'a>(
+                &self,
+                _context: &HookContext<'a>,
+                _details: &EvaluationDetails<Value>,
+                _hints: Option<&'a HookHints>,
+            ) -> Result<(), EvaluationError> {
+                Ok(())
+            }
+
+            async fn error<'a>(
+                &self,
+                _context: &HookContext<'a>,
+                _error: &EvaluationError,
+                _hints: Option<&'a HookHints>,
+            ) {
+            }
+
+            async fn finally<'a>(
+                &self,
+                _context: &HookContext<'a>,
+                _details: &EvaluationDetails<Value>,
+                _hints: Option<&'a HookHints>,
+            ) {
+            }
+        }
+
+        let mut api = OpenFeature::default();
+        let hook_readable = Arc::new(AtomicBool::new(false));
+        let context_readable = Arc::new(AtomicBool::new(false));
+        api.add_hook(DropProbe {
+            hooks: api.hooks.clone(),
+            evaluation_context: api.evaluation_context.clone(),
+            readable_on_drop: hook_readable.clone(),
+        })
+        .await;
+        let probe = Arc::new(DropProbe {
+            hooks: api.hooks.clone(),
+            evaluation_context: api.evaluation_context.clone(),
+            readable_on_drop: context_readable.clone(),
+        });
+        api.set_evaluation_context(EvaluationContext::default().with_custom_field("probe", probe))
+            .await;
+
+        api.shutdown().await;
+
+        assert!(hook_readable.load(Ordering::SeqCst));
+        assert!(context_readable.load(Ordering::SeqCst));
+    }
+
+    #[tokio::test]
+    async fn shutdown_from_hook_during_evaluation() {
+        struct ShutdownHook(Arc<RwLock<OpenFeature>>);
+
+        #[async_trait::async_trait]
+        impl Hook for ShutdownHook {
+            async fn before<'a>(
+                &self,
+                _context: &HookContext<'a>,
+                _hints: Option<&'a HookHints>,
+            ) -> Result<Option<EvaluationContext>, EvaluationError> {
+                self.0.write().await.shutdown().await;
+                Ok(None)
+            }
+
+            async fn after<'a>(
+                &self,
+                _context: &HookContext<'a>,
+                _details: &EvaluationDetails<Value>,
+                _hints: Option<&'a HookHints>,
+            ) -> Result<(), EvaluationError> {
+                Ok(())
+            }
+
+            async fn error<'a>(
+                &self,
+                _context: &HookContext<'a>,
+                _error: &EvaluationError,
+                _hints: Option<&'a HookHints>,
+            ) {
+            }
+
+            async fn finally<'a>(
+                &self,
+                _context: &HookContext<'a>,
+                _details: &EvaluationDetails<Value>,
+                _hints: Option<&'a HookHints>,
+            ) {
+            }
+        }
+
+        let api = Arc::new(RwLock::new(OpenFeature::default()));
+        let client = api
+            .read()
+            .await
+            .create_client()
+            .with_hook(ShutdownHook(api.clone()));
+
+        // The evaluation holds no API lock, so the hook can shut the API down.
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            client.get_int_value("key", None, None),
+        )
+        .await
+        .expect("shutdown from a hook must not deadlock");
+        assert_eq!(
+            result.unwrap_err().code,
+            EvaluationErrorCode::ProviderNotReady
+        );
     }
 
     #[spec(
