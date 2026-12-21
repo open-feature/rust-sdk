@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use open_feature::{
     EvaluationContext, EvaluationError, EvaluationErrorCode, EvaluationReason, FlagMetadata,
 };
+use tokio::sync::Notify;
 
 use crate::compat;
 
@@ -58,11 +59,23 @@ pub struct Resolution {
     pub metadata: Option<FlagMetadata>,
 }
 
+/// Holds a resolution open until another task releases it, to check that evaluation does not
+/// block the thread it runs on.
+#[derive(Debug, Clone, Default)]
+pub struct Gate {
+    pub started: Arc<Notify>,
+    pub release: Arc<Notify>,
+}
+
 #[derive(Debug, Clone)]
 pub struct InMemoryFlags {
     flags: Arc<HashMap<String, Flag>>,
     /// The merged context of the last evaluation, for the context-merging feature.
     pub seen_context: Arc<Mutex<Option<EvaluationContext>>>,
+    /// Flag keys and contexts resolved before. Resolving one again returns the CACHED reason.
+    resolved: Arc<Mutex<Vec<(String, EvaluationContext)>>>,
+    /// When set, the next resolution waits for the gate to be released.
+    pub gate: Arc<Mutex<Option<Gate>>>,
 }
 
 impl InMemoryFlags {
@@ -104,6 +117,17 @@ impl InMemoryFlags {
         Self {
             flags: Arc::new(flags),
             seen_context: Arc::default(),
+            resolved: Arc::default(),
+            gate: Arc::default(),
+        }
+    }
+
+    /// Wait for the gate to be released, if one is set.
+    pub async fn wait_for_gate(&self) {
+        let gate = self.gate.lock().unwrap().take();
+        if let Some(gate) = gate {
+            gate.started.notify_one();
+            gate.release.notified().await;
         }
     }
 
@@ -156,6 +180,15 @@ impl InMemoryFlags {
                 format!("flag {flag_key} is not a {flag_type:?}"),
             ));
         }
+
+        let key = (flag_key.to_string(), context.clone());
+        let mut resolved = self.resolved.lock().unwrap();
+        let reason = if resolved.contains(&key) {
+            EvaluationReason::Cached
+        } else {
+            resolved.push(key);
+            reason
+        };
 
         Ok(Resolution {
             value,

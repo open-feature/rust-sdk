@@ -7,11 +7,16 @@
 mod compat;
 mod provider;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use cucumber::{gherkin::Step, given, then, when, writer::Stats as _, World};
+use cucumber::{
+    event::ScenarioFinished, gherkin, gherkin::Step, given, then, when, writer, writer::Stats as _,
+    World,
+};
 use open_feature::{
     Client, EvaluationContext, EvaluationContextFieldValue, EvaluationDetails, EvaluationError,
     EvaluationErrorCode, EvaluationOptions, FlagMetadata, FlagMetadataValue, Hook, HookContext,
@@ -19,7 +24,7 @@ use open_feature::{
 };
 
 use compat::{ConformanceProvider, Mode};
-use provider::{FlagType, InMemoryFlags};
+use provider::{FlagType, Gate, InMemoryFlags};
 
 /// An evaluation result in a form the steps can assert on.
 #[derive(Debug, Default)]
@@ -165,6 +170,7 @@ pub struct OfWorld {
     options_hooks: Option<Arc<HookState>>,
     levels: Vec<String>,
     outcome: Option<Outcome>,
+    evaluated_concurrently: bool,
 }
 
 impl fmt::Debug for OfWorld {
@@ -193,6 +199,7 @@ impl OfWorld {
             options_hooks: None,
             levels: Vec::new(),
             outcome: None,
+            evaluated_concurrently: false,
         }
     }
 
@@ -213,10 +220,46 @@ impl OfWorld {
 
     async fn evaluate(&mut self, options: Option<&EvaluationOptions>) {
         let (flag_type, key, _) = self.flag.clone().expect("no flag");
-        let context = (self.context != EvaluationContext::default()).then(|| self.context.clone());
+        let context = (self.context != EvaluationContext::default()).then_some(&self.context);
         let client = self.client.as_ref().expect("no client");
-        self.outcome =
-            Some(compat::evaluate(client, flag_type, &key, context.as_ref(), options).await);
+        self.outcome = Some(compat::evaluate(client, flag_type, &key, context, options).await);
+    }
+
+    /// Evaluate on a single-threaded runtime while the provider holds the resolution open until
+    /// another task on that thread releases it. The evaluation finishes only if it yields the
+    /// thread while it waits for the provider (spec 1.4.12).
+    async fn evaluate_concurrently(&mut self) {
+        let (flag_type, key, _) = self.flag.clone().expect("no flag");
+        let context = (self.context != EvaluationContext::default()).then(|| self.context.clone());
+        let client = self.client.take().expect("no client");
+        let gate = Gate::default();
+        *self.flags.gate.lock().unwrap() = Some(gate.clone());
+
+        let (sender, receiver) = tokio::sync::oneshot::channel();
+        std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .build()
+                .unwrap();
+            let outcome = runtime.block_on(async {
+                let releaser = tokio::spawn(async move {
+                    gate.started.notified().await;
+                    gate.release.notify_one();
+                });
+                let outcome =
+                    compat::evaluate(&client, flag_type, &key, context.as_ref(), None).await;
+                releaser.await.unwrap();
+                outcome
+            });
+            let _ = sender.send((client, outcome));
+        });
+
+        let (client, outcome) = tokio::time::timeout(Duration::from_secs(10), receiver)
+            .await
+            .expect("the evaluation blocked the thread while the provider was waiting")
+            .expect("the evaluation thread panicked");
+        self.client = Some(client);
+        self.outcome = Some(outcome);
+        self.evaluated_concurrently = true;
     }
 
     fn outcome(&self) -> &Outcome {
@@ -346,8 +389,12 @@ async fn options_hooks(world: &mut OfWorld) {
 // ============================================================
 
 #[when(regex = r"^the flag was evaluated with details( asynchronously)?$")]
-async fn evaluated(world: &mut OfWorld, _asynchronously: String) {
-    world.evaluate(None).await;
+async fn evaluated(world: &mut OfWorld, asynchronously: String) {
+    if asynchronously.is_empty() {
+        world.evaluate(None).await;
+    } else {
+        world.evaluate_concurrently().await;
+    }
 }
 
 #[when("the flag was evaluated with details using the evaluation options")]
@@ -398,6 +445,10 @@ async fn flag_key(world: &mut OfWorld, expected: String) {
 
 #[then("the evaluation should complete without blocking")]
 async fn completed(world: &mut OfWorld) {
+    assert!(
+        world.evaluated_concurrently,
+        "the flag was not evaluated asynchronously"
+    );
     world.outcome();
 }
 
@@ -461,8 +512,11 @@ async fn context_unmodified(world: &mut OfWorld) {
 
 #[then("the evaluation details should be immutable")]
 async fn details_immutable(world: &mut OfWorld) {
-    // Evaluation details are returned by value; the SDK keeps no reference to them.
-    world.outcome();
+    world.details();
+    assert!(
+        compat::flag_metadata_is_immutable(),
+        "FlagMetadata::values is public, so callers can change flag metadata"
+    );
 }
 
 // ============================================================
@@ -616,12 +670,125 @@ async fn merged_context(world: &mut OfWorld, key: String, value: String) {
     );
 }
 
-/// How many scenarios pass with the default tags. A change that closes a gap raises this number,
-/// and a change that breaks a passing scenario fails the run.
-const EXPECTED_PASSED: usize = 70;
+// ============================================================
+//  Runner
+// ============================================================
+
+/// The scenarios expected to fail, one per line as `<file>:<line>: <scenario>`.
+const EXPECTED_FAILURES: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/conformance/expected-failures.txt"
+);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Status {
+    Passed,
+    Failed,
+    /// A step has no definition.
+    Undefined,
+}
+
+/// The libtest arguments that `cargo test` passes to every test target. Each scenario is a test
+/// named `conformance::<file>:<line>: <scenario>`, so `cargo test <filter>` selects scenarios
+/// the same way it selects unit tests.
+#[derive(Debug, Default)]
+struct Args {
+    filters: Vec<String>,
+    skip: Vec<String>,
+    exact: bool,
+    list: bool,
+    ignored: bool,
+}
+
+impl Args {
+    fn parse() -> Self {
+        let mut args = Self::default();
+        let mut iter = std::env::args().skip(1);
+        while let Some(arg) = iter.next() {
+            match arg.as_str() {
+                "--exact" => args.exact = true,
+                "--list" => args.list = true,
+                "--ignored" => args.ignored = true,
+                "--skip" => args.skip.extend(iter.next()),
+                "--test-threads" | "--color" | "--format" | "--logfile" | "--shuffle-seed"
+                | "-Z" => {
+                    iter.next();
+                }
+                _ if arg.starts_with('-') => {}
+                _ => args.filters.push(arg),
+            }
+        }
+        args
+    }
+
+    fn selects(&self, name: &str) -> bool {
+        let matches = |pattern: &String| {
+            if self.exact {
+                name == pattern
+            } else {
+                name.contains(pattern.as_str())
+            }
+        };
+        !self.ignored
+            && (self.filters.is_empty() || self.filters.iter().any(matches))
+            && !self.skip.iter().any(matches)
+    }
+
+    fn selects_all(&self) -> bool {
+        self.filters.is_empty() && self.skip.is_empty() && !self.ignored
+    }
+}
+
+fn scenario_id(feature: &gherkin::Feature, scenario: &gherkin::Scenario) -> String {
+    let file = feature
+        .path
+        .as_deref()
+        .and_then(Path::file_name)
+        .map_or_else(
+            || feature.name.clone(),
+            |f| f.to_string_lossy().into_owned(),
+        );
+    format!("{file}:{}: {}", scenario.position.line, scenario.name)
+}
+
+/// Select the scenarios that `args` names and that carry none of the `excluded` tags. With
+/// `listed`, record their names instead of running them.
+fn selector(
+    args: Arc<Args>,
+    excluded: Vec<&'static str>,
+    listed: Option<Arc<Mutex<Vec<String>>>>,
+) -> impl Fn(&gherkin::Feature, Option<&gherkin::Rule>, &gherkin::Scenario) -> bool {
+    move |feature, rule, scenario| {
+        let tagged = feature
+            .tags
+            .iter()
+            .chain(rule.iter().flat_map(|rule| &rule.tags))
+            .chain(&scenario.tags)
+            .any(|tag| excluded.contains(&tag.as_str()));
+        let name = format!("conformance::{}", scenario_id(feature, scenario));
+        if tagged || !args.selects(&name) {
+            return false;
+        }
+        match &listed {
+            Some(listed) => {
+                listed.lock().unwrap().push(name);
+                false
+            }
+            None => true,
+        }
+    }
+}
+
+fn report(problem: &str, ids: &[&String]) -> bool {
+    for id in ids {
+        eprintln!("conformance: {problem}: {id}");
+    }
+    !ids.is_empty()
+}
 
 #[tokio::main]
 async fn main() {
+    let args = Arc::new(Args::parse());
     let source = std::env::var("CONFORMANCE_FEATURES").unwrap_or_else(|_| {
         concat!(env!("CARGO_MANIFEST_DIR"), "/tests/conformance/features").to_string()
     });
@@ -629,7 +796,7 @@ async fn main() {
     // The `gherkin` crate rejects `\"` inside table cells, which the spec's files use for JSON
     // values; the reference parser keeps unknown escapes as-is. Parse a copy with every `\"`
     // replaced by `"`. The spec's files use `\"` only in table cells.
-    let features = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("conformance-features");
+    let features = Path::new(env!("CARGO_TARGET_TMPDIR")).join("conformance-features");
     let _ = std::fs::remove_dir_all(&features);
     std::fs::create_dir_all(&features).unwrap();
     for entry in std::fs::read_dir(&source).unwrap() {
@@ -643,7 +810,7 @@ async fn main() {
     }
 
     // `CONFORMANCE_EXCLUDE=java` skips the tags the Java SDK excludes, for comparable numbers.
-    let excluded: Vec<&str> = match std::env::var("CONFORMANCE_EXCLUDE").as_deref() {
+    let excluded: Vec<&'static str> = match std::env::var("CONFORMANCE_EXCLUDE").as_deref() {
         Ok("java") => vec![
             "deprecated",
             "reason-codes-cached",
@@ -653,32 +820,111 @@ async fn main() {
         ],
         _ => vec!["deprecated"],
     };
-    let check_count = excluded == ["deprecated"];
+    let complete = args.selects_all() && excluded == ["deprecated"];
+
+    if args.list {
+        let listed: Arc<Mutex<Vec<String>>> = Arc::default();
+        OfWorld::cucumber()
+            .with_writer(writer::Basic::new(
+                std::io::sink(),
+                writer::Coloring::Never,
+                writer::Verbosity::Default,
+            ))
+            .with_default_cli()
+            .filter_run(features, selector(args, excluded, Some(listed.clone())))
+            .await;
+        for name in listed.lock().unwrap().iter() {
+            println!("{name}: test");
+        }
+        return;
+    }
+
+    let results = Arc::new(Mutex::new(BTreeMap::new()));
     let writer = OfWorld::cucumber()
         .fail_on_skipped()
-        .filter_run(features, move |feature, rule, scenario| {
-            !feature
-                .tags
-                .iter()
-                .chain(rule.iter().flat_map(|rule| &rule.tags))
-                .chain(&scenario.tags)
-                .any(|tag| excluded.contains(&tag.as_str()))
+        .after({
+            let results = results.clone();
+            move |feature, _rule, scenario, finished, _world| {
+                let status = match finished {
+                    ScenarioFinished::StepPassed => Status::Passed,
+                    ScenarioFinished::StepSkipped => Status::Undefined,
+                    ScenarioFinished::StepFailed(..) | ScenarioFinished::BeforeHookFailed(_) => {
+                        Status::Failed
+                    }
+                };
+                results
+                    .lock()
+                    .unwrap()
+                    .insert(scenario_id(feature, scenario), status);
+                Box::pin(async {})
+            }
         })
+        .with_default_cli()
+        .filter_run(features, selector(args, excluded, None))
         .await;
 
-    // Scenarios fail today because the SDK lacks APIs, so the run checks the number that pass
-    // instead of requiring all of them.
-    let passed = writer.scenarios_stats().passed;
     if writer.parsing_errors() > 0 || writer.hook_errors() > 0 {
         eprintln!("conformance: the feature files did not parse or a hook failed");
         std::process::exit(1);
     }
-    if check_count && passed != EXPECTED_PASSED {
+
+    // Scenarios fail today because the SDK lacks APIs. The run fails when a scenario's result
+    // differs from expected-failures.txt, so each change shows which scenarios it fixes.
+    let results = results.lock().unwrap();
+    let with = |status| {
+        results
+            .iter()
+            .filter(move |(_, s)| **s == status)
+            .map(|(id, _)| id)
+    };
+    if complete && std::env::var_os("CONFORMANCE_UPDATE").is_some() {
+        let failures: String = with(Status::Failed).map(|id| format!("{id}\n")).collect();
+        std::fs::write(
+            EXPECTED_FAILURES,
+            format!(
+                "# Scenarios that fail on this SDK. Rewrite with CONFORMANCE_UPDATE=1.\n{failures}"
+            ),
+        )
+        .unwrap();
+    }
+    let expected: BTreeSet<String> = std::fs::read_to_string(EXPECTED_FAILURES)
+        .unwrap()
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .map(String::from)
+        .collect();
+
+    let undefined: Vec<_> = with(Status::Undefined).collect();
+    let failed: Vec<_> = with(Status::Failed)
+        .filter(|id| !expected.contains(*id))
+        .collect();
+    let passed: Vec<_> = with(Status::Passed)
+        .filter(|id| expected.contains(*id))
+        .collect();
+    let missing: Vec<_> = if complete {
+        expected
+            .iter()
+            .filter(|id| !results.contains_key(*id))
+            .collect()
+    } else {
+        Vec::new()
+    };
+
+    let mut problems = report("a step has no definition", &undefined);
+    problems |= report("unexpected failure", &failed);
+    problems |= report("now passes, remove it from expected-failures.txt", &passed);
+    problems |= report("listed in expected-failures.txt but did not run", &missing);
+    println!(
+        "conformance: {} of {} scenarios passed",
+        with(Status::Passed).count(),
+        results.len()
+    );
+    if problems {
         eprintln!(
-            "conformance: {passed} scenarios passed, but EXPECTED_PASSED in \
-             tests/conformance/main.rs is {EXPECTED_PASSED}; update it if the change is intended"
+            "conformance: run with CONFORMANCE_UPDATE=1 to rewrite \
+             tests/conformance/expected-failures.txt if the change is intended"
         );
         std::process::exit(1);
     }
-    println!("conformance: {passed} scenarios passed");
 }

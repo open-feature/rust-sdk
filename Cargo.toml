@@ -31,7 +31,7 @@ cucumber = "0.23"
 env_logger = "0.11.5"
 structured-logger = "1.0.3"
 spec = { path = "spec" }
-tokio = { version = "1.40", features = ["sync", "rt-multi-thread", "macros"] }
+tokio = { version = "1.40", features = ["sync", "rt-multi-thread", "macros", "time"] }
 
 [features]
 default = ["test-util", "dep:log"]

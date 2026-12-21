@@ -53,8 +53,8 @@ jobs:
       - name: Check code quality
         run: cargo clippy -- -D warnings
 
-  # Runs the OpenFeature Gherkin suite. It fails when the number of passing scenarios differs
-  # from EXPECTED_PASSED in tests/conformance/main.rs.
+  # Runs the OpenFeature Gherkin suite. It fails when a scenario's result differs from
+  # tests/conformance/expected-failures.txt or a step has no definition.
   conformance:
     runs-on: ubuntu-latest
     timeout-minutes: 20

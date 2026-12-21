@@ -55,6 +55,12 @@ pub fn value_to_json(value: &Value) -> serde_json::Value {
     }
 }
 
+/// Whether callers cannot change the flag metadata in evaluation details (spec 1.4.15.1).
+/// `FlagMetadata::values` is a public `HashMap`, so they can.
+pub fn flag_metadata_is_immutable() -> bool {
+    false
+}
+
 /// The SDK has no `PROVIDER_FATAL` error code.
 pub fn fatal_code() -> EvaluationErrorCode {
     EvaluationErrorCode::General("Provider in fatal state".into())
@@ -158,6 +164,7 @@ impl FeatureProvider for ConformanceProvider {
         flag_key: &str,
         context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<bool>> {
+        self.flags.wait_for_gate().await;
         self.resolve(flag_key, FlagType::Boolean, context, |v| v.as_bool())
     }
     async fn resolve_int_value(
@@ -165,6 +172,7 @@ impl FeatureProvider for ConformanceProvider {
         flag_key: &str,
         context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<i64>> {
+        self.flags.wait_for_gate().await;
         self.resolve(flag_key, FlagType::Integer, context, |v| v.as_i64())
     }
     async fn resolve_float_value(
@@ -172,6 +180,7 @@ impl FeatureProvider for ConformanceProvider {
         flag_key: &str,
         context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<f64>> {
+        self.flags.wait_for_gate().await;
         self.resolve(flag_key, FlagType::Float, context, |v| v.as_f64())
     }
     async fn resolve_string_value(
@@ -179,6 +188,7 @@ impl FeatureProvider for ConformanceProvider {
         flag_key: &str,
         context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<String>> {
+        self.flags.wait_for_gate().await;
         self.resolve(flag_key, FlagType::String, context, |v| {
             v.as_str().map(String::from)
         })
@@ -188,6 +198,7 @@ impl FeatureProvider for ConformanceProvider {
         flag_key: &str,
         context: &EvaluationContext,
     ) -> EvaluationResult<ResolutionDetails<StructValue>> {
+        self.flags.wait_for_gate().await;
         self.resolve(flag_key, FlagType::Object, context, to_struct)
     }
 }
