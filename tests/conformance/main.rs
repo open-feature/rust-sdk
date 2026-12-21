@@ -831,7 +831,11 @@ async fn main() {
         ],
         _ => vec!["deprecated"],
     };
-    let complete = args.selects_all() && excluded == ["deprecated"];
+    // Only a run of every bundled scenario may rewrite or fully check the baseline. A custom
+    // `CONFORMANCE_FEATURES` directory can hold any subset of the spec's files.
+    let complete = std::env::var_os("CONFORMANCE_FEATURES").is_none()
+        && args.selects_all()
+        && excluded == ["deprecated"];
 
     if args.list {
         let listed: Arc<Mutex<Vec<String>>> = Arc::default();
@@ -898,7 +902,15 @@ async fn main() {
             .filter(move |(_, s)| **s == status)
             .map(|(id, _)| id)
     };
-    if complete && std::env::var_os("CONFORMANCE_UPDATE").is_some() {
+    let update = std::env::var_os("CONFORMANCE_UPDATE").is_some();
+    if update && !complete {
+        eprintln!(
+            "conformance: CONFORMANCE_UPDATE needs a run of every bundled scenario; \
+             expected-failures.txt is unchanged"
+        );
+        std::process::exit(1);
+    }
+    if update {
         let failures: String = with(Status::Failed).map(|id| format!("{id}\n")).collect();
         std::fs::write(
             EXPECTED_FAILURES,
