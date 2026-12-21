@@ -14,7 +14,12 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use cucumber::{
-    event::ScenarioFinished, gherkin, gherkin::Step, given, then, when, writer, writer::Stats as _,
+    event::{ScenarioFinished, StepError},
+    gherkin,
+    gherkin::Step,
+    given, then, when, writer,
+    writer::Ext as _,
+    writer::Stats as _,
     World,
 };
 use open_feature::{
@@ -305,7 +310,11 @@ fn parse_typed(flag_type: FlagType, text: &str) -> serde_json::Value {
     }
 }
 
+/// Integers compare exactly. Other numbers compare as `f64`, so `1` equals `1.0`.
 fn values_equal(left: &serde_json::Value, right: &serde_json::Value) -> bool {
+    if let (Some(l), Some(r)) = (left.as_i64(), right.as_i64()) {
+        return l == r;
+    }
     match (left.as_f64(), right.as_f64()) {
         (Some(l), Some(r)) => l == r,
         _ => left == right,
@@ -686,6 +695,8 @@ enum Status {
     Failed,
     /// A step has no definition.
     Undefined,
+    /// A step matches more than one definition.
+    Ambiguous,
 }
 
 /// The libtest arguments that `cargo test` passes to every test target. Each scenario is a test
@@ -824,15 +835,22 @@ async fn main() {
 
     if args.list {
         let listed: Arc<Mutex<Vec<String>>> = Arc::default();
-        OfWorld::cucumber()
-            .with_writer(writer::Basic::new(
-                std::io::sink(),
-                writer::Coloring::Never,
-                writer::Verbosity::Default,
-            ))
+        let writer = OfWorld::cucumber()
+            .with_writer(
+                writer::Basic::new(
+                    std::io::sink(),
+                    writer::Coloring::Never,
+                    writer::Verbosity::Default,
+                )
+                .summarized(),
+            )
             .with_default_cli()
             .filter_run(features, selector(args, excluded, Some(listed.clone())))
             .await;
+        if writer.parsing_errors() > 0 {
+            eprintln!("conformance: the feature files did not parse");
+            std::process::exit(1);
+        }
         for name in listed.lock().unwrap().iter() {
             println!("{name}: test");
         }
@@ -848,6 +866,9 @@ async fn main() {
                 let status = match finished {
                     ScenarioFinished::StepPassed => Status::Passed,
                     ScenarioFinished::StepSkipped => Status::Undefined,
+                    ScenarioFinished::StepFailed(_, _, StepError::AmbiguousMatch(_)) => {
+                        Status::Ambiguous
+                    }
                     ScenarioFinished::StepFailed(..) | ScenarioFinished::BeforeHookFailed(_) => {
                         Status::Failed
                     }
@@ -911,7 +932,10 @@ async fn main() {
         Vec::new()
     };
 
+    let ambiguous: Vec<_> = with(Status::Ambiguous).collect();
+
     let mut problems = report("a step has no definition", &undefined);
+    problems |= report("a step matches more than one definition", &ambiguous);
     problems |= report("unexpected failure", &failed);
     problems |= report("now passes, remove it from expected-failures.txt", &passed);
     problems |= report("listed in expected-failures.txt but did not run", &missing);
