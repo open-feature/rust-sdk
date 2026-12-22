@@ -1,0 +1,48 @@
+# Scenarios that fail on this SDK. Rewrite with CONFORMANCE_UPDATE=1.
+contextMerging.feature:125: For a transaction and a hook, context entry in one level overwrites values with the same key from preceding levels
+contextMerging.feature:126: For a transaction and a hook, context entry in one level overwrites values with the same key from preceding levels
+contextMerging.feature:127: For a transaction and a hook, context entry in one level overwrites values with the same key from preceding levels
+contextMerging.feature:128: For a transaction and a hook, context entry in one level overwrites values with the same key from preceding levels
+contextMerging.feature:15: A context entry is added to a single level
+contextMerging.feature:31: A context entry is added to a single level
+contextMerging.feature:37: For a transaction, a context entry is added to each level with different keys
+contextMerging.feature:61: For a transaction and a hook, a context entry is added to each level with different keys
+contextMerging.feature:88: For a transaction, a context entry in one level overwrites values with the same key from preceding levels
+contextMerging.feature:89: For a transaction, a context entry in one level overwrites values with the same key from preceding levels
+contextMerging.feature:90: For a transaction, a context entry in one level overwrites values with the same key from preceding levels
+evaluation_v2.feature:141: Flag not found error
+evaluation_v2.feature:146: Flag not found error
+evaluation_v2.feature:151: Flag not found error
+evaluation_v2.feature:152: Flag not found error
+evaluation_v2.feature:157: Flag not found error
+evaluation_v2.feature:174: Type mismatch error
+evaluation_v2.feature:179: Type mismatch error
+evaluation_v2.feature:184: Type mismatch error
+evaluation_v2.feature:185: Type mismatch error
+evaluation_v2.feature:190: Type mismatch error
+evaluation_v2.feature:207: Provider not ready error
+evaluation_v2.feature:212: Provider not ready error
+evaluation_v2.feature:217: Provider not ready error
+evaluation_v2.feature:218: Provider not ready error
+evaluation_v2.feature:223: Provider not ready error
+evaluation_v2.feature:240: Provider in fatal state error
+evaluation_v2.feature:245: Provider in fatal state error
+evaluation_v2.feature:250: Provider in fatal state error
+evaluation_v2.feature:251: Provider in fatal state error
+evaluation_v2.feature:256: Provider in fatal state error
+evaluation_v2.feature:348: Null context values
+evaluation_v2.feature:353: Null context values
+evaluation_v2.feature:358: Null context values
+evaluation_v2.feature:359: Null context values
+evaluation_v2.feature:364: Null context values
+evaluation_v2.feature:446: DISABLED reason
+evaluation_v2.feature:451: DISABLED reason
+evaluation_v2.feature:456: DISABLED reason
+evaluation_v2.feature:457: DISABLED reason
+evaluation_v2.feature:462: DISABLED reason
+evaluation_v2.feature:475: Provider status accessibility
+evaluation_v2.feature:477: Provider status accessibility
+evaluation_v2.feature:494: Evaluation context immutability
+hooks.feature:23: Flag not found
+hooks.feature:37: Type error
+hooks.feature:52: Error in after hook

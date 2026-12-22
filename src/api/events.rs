@@ -196,10 +196,13 @@ impl EventHandlers {
         );
     }
 
-    /// Remove every handler and binding, so that no registered provider's events run any
-    /// handler.
-    pub fn clear(&self) {
-        *self.0.lock().unwrap() = HandlerLists::default();
+    /// Take out every handler and binding, so that no registered provider's events run any
+    /// handler. The caller drops them once it holds no lock, since a handler may own values whose
+    /// `Drop` uses the API.
+    #[must_use]
+    pub fn take(&self) -> Self {
+        let lists = std::mem::take(&mut *self.0.lock().unwrap());
+        Self(Arc::new(StdMutex::new(lists)))
     }
 
     /// Add an API handler, and return the providers already in the state `event` leads to, for
@@ -414,6 +417,10 @@ impl ProviderEventEmitter {
     }
 
     /// Emit `event` with `details`. The SDK fills in `details.provider_name`.
+    ///
+    /// The matching handlers run on the calling thread before this returns, except when an earlier
+    /// event of this provider is still being processed: that thread then runs them afterwards.
+    /// Events emitted before the provider is registered are held until it is.
     pub fn emit(&self, event: ProviderEvent, details: EventDetails) {
         let drain = {
             let mut pending = self.pending.lock().unwrap();
