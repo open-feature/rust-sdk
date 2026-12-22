@@ -95,7 +95,10 @@ impl LoggingHook {
             "Error stage",
             context,
             Level::Error,
-            format_args!(", error_message={:?}", error.message),
+            format_args!(
+                ", error_code={}, error_message={:?}",
+                error.code, error.message
+            ),
         );
     }
 }
@@ -110,6 +113,7 @@ mod structured {
     const FLAG_KEY_KEY: &str = "flag_key";
     const DEFAULT_VALUE_KEY: &str = "default_value";
     const EVALUATION_CONTEXT_KEY: &str = "evaluation_context";
+    const ERROR_CODE_KEY: &str = "error_code";
     const ERROR_MESSAGE_KEY: &str = "error_message";
     const REASON_KEY: &str = "reason";
     const VARIANT_KEY: &str = "variant";
@@ -201,8 +205,9 @@ mod structured {
     }
 
     fn error_to_kvs<'a>(error: &'a EvaluationError) -> Vec<(&'static str, LogValue<'a>)> {
-        let kvs = vec![(ERROR_MESSAGE_KEY, LogValue::from_debug(&error.message))];
-
-        kvs
+        vec![
+            (ERROR_CODE_KEY, LogValue::from_display(&error.code)),
+            (ERROR_MESSAGE_KEY, LogValue::from_debug(&error.message)),
+        ]
     }
 }

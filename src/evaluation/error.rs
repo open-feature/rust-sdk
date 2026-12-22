@@ -43,6 +43,10 @@ pub enum EvaluationErrorCode {
     InvalidContext,
 
     /// The error was for a reason not enumerated above.
+    ///
+    /// The code renders as `GENERAL`, like the other codes, whatever the payload. Put the
+    /// human-readable reason in [`EvaluationError::message`]. The payload is only visible by
+    /// matching on this variant or through `Debug`.
     General(String),
 }
 
@@ -55,10 +59,46 @@ impl Display for EvaluationErrorCode {
             Self::TypeMismatch => "TYPE_MISMATCH",
             Self::TargetingKeyMissing => "TARGETING_KEY_MISSING",
             Self::InvalidContext => "INVALID_CONTEXT",
-            Self::General(message) => message,
+            Self::General(_) => "GENERAL",
         };
         write!(f, "{code}")
     }
 }
 
 impl StdError for EvaluationErrorCode {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn codes_render_as_spec_constants() {
+        let codes = [
+            (EvaluationErrorCode::ProviderNotReady, "PROVIDER_NOT_READY"),
+            (EvaluationErrorCode::FlagNotFound, "FLAG_NOT_FOUND"),
+            (EvaluationErrorCode::ParseError, "PARSE_ERROR"),
+            (EvaluationErrorCode::TypeMismatch, "TYPE_MISMATCH"),
+            (
+                EvaluationErrorCode::TargetingKeyMissing,
+                "TARGETING_KEY_MISSING",
+            ),
+            (EvaluationErrorCode::InvalidContext, "INVALID_CONTEXT"),
+            (
+                EvaluationErrorCode::General("connection reset".to_string()),
+                "GENERAL",
+            ),
+        ];
+
+        for (code, rendered) in codes {
+            assert_eq!(code.to_string(), rendered);
+        }
+    }
+
+    #[test]
+    fn general_payload_is_not_rendered_but_stays_accessible() {
+        let code = EvaluationErrorCode::General("connection reset".to_string());
+
+        assert_eq!(code.to_string(), "GENERAL");
+        assert!(matches!(&code, EvaluationErrorCode::General(m) if m == "connection reset"));
+    }
+}

@@ -19,16 +19,18 @@ pub struct ProviderRegistry {
 
 impl ProviderRegistry {
     pub fn new(evaluation_context: GlobalEvaluationContext) -> Self {
-        let mut providers: HashMap<String, FeatureProviderWrapper> = HashMap::new();
-        providers.insert(
-            String::default(),
-            FeatureProviderWrapper::new(NoOpProvider::default(), ProviderStatus::NotReady),
-        );
-
         Self {
             global_evaluation_context: evaluation_context,
-            providers: Arc::new(RwLock::new(providers)),
+            providers: Arc::new(RwLock::new(Self::default_providers())),
         }
+    }
+
+    /// The providers of a new registry: only the no-op default provider.
+    fn default_providers() -> HashMap<String, FeatureProviderWrapper> {
+        HashMap::from([(
+            String::default(),
+            FeatureProviderWrapper::new(NoOpProvider::default(), ProviderStatus::NotReady),
+        )])
     }
 
     pub async fn set_default<T: FeatureProvider>(&self, provider: T) -> Result<(), ProviderError> {
@@ -59,10 +61,13 @@ impl ProviderRegistry {
             }
         };
 
-        self.providers.write().await.insert(
+        let old_provider = self.providers.write().await.insert(
             name.to_string(),
             FeatureProviderWrapper::new(provider, status),
         );
+        // Drop the old provider after releasing the lock, so that its `Drop` does not block
+        // evaluations.
+        drop(old_provider);
 
         result
     }
@@ -82,8 +87,16 @@ impl ProviderRegistry {
         self.providers.read().await.get(name).cloned()
     }
 
+    /// Remove every registered provider and restore the no-op default provider, so that
+    /// evaluations after a shutdown keep working.
     pub async fn clear(&self) {
-        self.providers.write().await.clear();
+        let old_providers = std::mem::replace(
+            &mut *self.providers.write().await,
+            Self::default_providers(),
+        );
+        // Drop the old providers after releasing the lock, so that their `Drop` does not block
+        // evaluations.
+        drop(old_providers);
     }
 }
 
@@ -123,7 +136,10 @@ impl FeatureProviderWrapper {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
+    use std::sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    };
 
     use tokio::sync::{oneshot, Notify};
 
@@ -369,5 +385,106 @@ mod tests {
             "Provider \"failing\" failed to initialize: PROVIDER_NOT_READY: connection refused"
                 .to_string()
         )));
+    }
+
+    /// Records whether the registry could be read while this provider was dropped.
+    struct DropProbe {
+        inner: NoOpProvider,
+        providers: Arc<RwLock<HashMap<String, FeatureProviderWrapper>>>,
+        readable_on_drop: Arc<AtomicBool>,
+    }
+
+    impl Drop for DropProbe {
+        fn drop(&mut self) {
+            self.readable_on_drop
+                .store(self.providers.try_read().is_ok(), Ordering::SeqCst);
+        }
+    }
+
+    #[async_trait::async_trait]
+    impl FeatureProvider for DropProbe {
+        fn metadata(&self) -> &ProviderMetadata {
+            self.inner.metadata()
+        }
+
+        async fn resolve_bool_value(
+            &self,
+            flag_key: &str,
+            context: &EvaluationContext,
+        ) -> EvaluationResult<ResolutionDetails<bool>> {
+            self.inner.resolve_bool_value(flag_key, context).await
+        }
+
+        async fn resolve_int_value(
+            &self,
+            flag_key: &str,
+            context: &EvaluationContext,
+        ) -> EvaluationResult<ResolutionDetails<i64>> {
+            self.inner.resolve_int_value(flag_key, context).await
+        }
+
+        async fn resolve_float_value(
+            &self,
+            flag_key: &str,
+            context: &EvaluationContext,
+        ) -> EvaluationResult<ResolutionDetails<f64>> {
+            self.inner.resolve_float_value(flag_key, context).await
+        }
+
+        async fn resolve_string_value(
+            &self,
+            flag_key: &str,
+            context: &EvaluationContext,
+        ) -> EvaluationResult<ResolutionDetails<String>> {
+            self.inner.resolve_string_value(flag_key, context).await
+        }
+
+        async fn resolve_struct_value(
+            &self,
+            flag_key: &str,
+            context: &EvaluationContext,
+        ) -> EvaluationResult<ResolutionDetails<StructValue>> {
+            self.inner.resolve_struct_value(flag_key, context).await
+        }
+    }
+
+    fn drop_probe(registry: &ProviderRegistry) -> (DropProbe, Arc<AtomicBool>) {
+        let readable_on_drop = Arc::new(AtomicBool::new(false));
+        let probe = DropProbe {
+            inner: NoOpProvider::default(),
+            providers: registry.providers.clone(),
+            readable_on_drop: readable_on_drop.clone(),
+        };
+        (probe, readable_on_drop)
+    }
+
+    #[tokio::test]
+    async fn clear_drops_providers_after_releasing_the_lock() {
+        let registry = ProviderRegistry::default();
+        let (probe, readable_on_drop) = drop_probe(&registry);
+        registry.set_named("probe", probe).await.unwrap();
+
+        registry.clear().await;
+
+        assert!(registry.get_named("probe").await.is_none());
+        assert!(readable_on_drop.load(Ordering::SeqCst));
+        assert_eq!(
+            registry.get_default().await.status(),
+            ProviderStatus::NotReady
+        );
+    }
+
+    #[tokio::test]
+    async fn replacing_a_provider_drops_it_after_releasing_the_lock() {
+        let registry = ProviderRegistry::default();
+        let (probe, readable_on_drop) = drop_probe(&registry);
+        registry.set_named("probe", probe).await.unwrap();
+
+        registry
+            .set_named("probe", NoOpProvider::default())
+            .await
+            .unwrap();
+
+        assert!(readable_on_drop.load(Ordering::SeqCst));
     }
 }
