@@ -5,9 +5,7 @@
 //! which API it stands in for.
 
 use open_feature::{
-    provider::{
-        FeatureProvider, ProviderError, ProviderMetadata, ProviderStatus, ResolutionDetails,
-    },
+    provider::{FeatureProvider, ProviderMetadata, ResolutionDetails},
     Client, EvaluationContext, EvaluationContextFieldValue, EvaluationDetails, EvaluationError,
     EvaluationErrorCode, EvaluationOptions, EvaluationResult, OpenFeature, StructValue, Value,
 };
@@ -157,20 +155,6 @@ fn to_struct(json: serde_json::Value) -> Option<StructValue> {
 
 #[open_feature::async_trait]
 impl FeatureProvider for ConformanceProvider {
-    async fn initialize(&mut self, _context: &EvaluationContext) -> Result<(), ProviderError> {
-        let error = |code| {
-            Err(ProviderError::builder()
-                .code(code)
-                .message(format!("Provider in {:?} state", self.mode))
-                .build())
-        };
-        match self.mode {
-            Mode::Error => error(EvaluationErrorCode::General("error".into())),
-            Mode::Fatal => error(fatal_code()),
-            _ => Ok(()),
-        }
-    }
-
     fn metadata(&self) -> &ProviderMetadata {
         &self.metadata
     }
@@ -230,23 +214,10 @@ pub async fn register(api: &mut OpenFeature, domain: &str, provider: Conformance
     }
 }
 
-/// The status of the provider bound to `domain` ("" for the default provider). `Client` has no
-/// status accessor, so this asks `OpenFeature`. The SDK has no FATAL status.
-pub async fn provider_status(api: &OpenFeature, domain: &str) -> Option<String> {
-    let status = if domain.is_empty() {
-        api.provider_status().await
-    } else {
-        api.named_provider_status(domain).await?
-    };
-    Some(
-        match status {
-            ProviderStatus::NotReady => "NOT_READY",
-            ProviderStatus::Ready => "READY",
-            ProviderStatus::Error => "ERROR",
-            ProviderStatus::STALE => "STALE",
-        }
-        .into(),
-    )
+/// The status of the provider the client uses, if `Client` exposes it. Only `OpenFeature` has
+/// provider status accessors, and the scenarios check the client (spec 1.7.1).
+pub async fn provider_status(_client: &Client) -> Option<String> {
+    None
 }
 
 // ------------------------------------------------------------
