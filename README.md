@@ -155,6 +155,7 @@ See [here](https://docs.rs/open-feature/latest/open_feature/index.html) for the 
 | ✅      | [Logging](#logging)             | Integrate with popular logging packages.                                                                                           |
 | ✅      | [Named clients](#named-clients) | Utilize multiple providers in a single application.                                                                                |
 | ❌      | [Eventing](#eventing)           | React to state changes in the provider or flag management system.                                                                  |
+| ✅      | [Tracking](#tracking)           | Associate user actions with feature flag evaluations.                                                                              |
 | ✅      | [Shutdown](#shutdown)           | Gracefully clean up a provider during application shutdown.                                                                        |
 | ✅      | [Extending](#extending)         | Extend OpenFeature with custom providers and hooks.                                                                                |
 
@@ -239,6 +240,43 @@ To run the example, execute the following command:
 cargo run --example hooks
 ```
 
+#### Hook hints
+
+Hook hints pass extra values from the flag evaluation call to every hook that runs for that evaluation.
+Hooks can read them but can't change them.
+
+Pass hints with the evaluation options:
+
+```rust
+let hints = HookHints::default().with_hint("request_id", "abc-123");
+let eval = EvaluationOptions::new(Vec::new(), hints);
+client.get_int_value("key", None, Some(&eval)).await;
+```
+
+Each hook stage receives them as `Option<&HookHints>`.
+The value is `None` when the evaluation was called without options.
+
+```rust
+#[async_trait::async_trait]
+impl Hook for RequestLoggingHook {
+    async fn before<'a>(
+        &self,
+        context: &HookContext<'a>,
+        hints: Option<&'a HookHints>,
+    ) -> Result<Option<EvaluationContext>, EvaluationError> {
+        if let Some(request_id) = hints
+            .and_then(|hints| hints.get("request_id"))
+            .and_then(HookHintValue::as_str)
+        {
+            log::info!("Evaluating {} for request {}", context.flag_key, request_id);
+        }
+        Ok(None)
+    }
+
+    // `after`, `error` and `finally` receive the same hints.
+}
+```
+
 #### Hook data
 
 A hook can carry state across its own stages within a single evaluation via `context.data`.
@@ -307,6 +345,7 @@ let client = api.create_client().with_logging_hook(true);
 ```
 
 Both **text** and **structured** logging are supported.
+On failure, the hook logs the OpenFeature `error_code` separately from the optional `error_message`.
 To enable **structured** logging, enable feature `structured-logging` in your `Cargo.toml`:
 
 ```toml
@@ -324,8 +363,8 @@ cargo run --example logging
 **Output**:
 
 ```text
-[2025-01-10T18:53:11Z DEBUG open_feature::hooks::logging] Before stage: domain=, provider_name=Dummy Provider, flag_key=my_feature, default_value=Some(Bool(false)), evaluation_context=EvaluationContext { targeting_key: None, custom_fields: {} }
-[2025-01-10T18:53:11Z DEBUG open_feature::hooks::logging] After stage: domain=, provider_name=Dummy Provider, flag_key=my_feature, default_value=Some(Bool(false)), reason=None, variant=None, value=Bool(true), evaluation_context=EvaluationContext { targeting_key: None, custom_fields: {} }
+[2025-01-10T18:53:11Z DEBUG open_feature::hooks::logging] Before stage: domain=, provider_name=No-op Provider, flag_key=my_feature, default_value=Some(Bool(false)), evaluation_context=EvaluationContext { targeting_key: None, custom_fields: {} }
+[2025-01-10T18:53:11Z ERROR open_feature::hooks::logging] Error stage: domain=, provider_name=No-op Provider, flag_key=my_feature, default_value=Some(Bool(false)), error_code=PROVIDER_NOT_READY, error_message=Some("No-op provider is never ready"), evaluation_context=EvaluationContext { targeting_key: None, custom_fields: {} }
 ```
 
 or with structured logging:
@@ -338,7 +377,7 @@ cargo run --example logging --features structured-logging
 
 ```jsonl
 {"default_value":"Some(Bool(false))","domain":"","evaluation_context":"EvaluationContext { targeting_key: None, custom_fields: {} }","flag_key":"my_feature","level":"DEBUG","message":"Before stage","provider_name":"No-op Provider","target":"open_feature","timestamp":1736537120828}
-{"default_value":"Some(Bool(false))","domain":"","error_message":"Some(\"No-op provider is never ready\")","evaluation_context":"EvaluationContext { targeting_key: None, custom_fields: {} }","file":"src/hooks/logging.rs","flag_key":"my_feature","level":"ERROR","line":162,"message":"Error stage","module":"open_feature::hooks::logging::structured","provider_name":"No-op Provider","target":"open_feature","timestamp":1736537120828}
+{"default_value":"Some(Bool(false))","domain":"","error_code":"PROVIDER_NOT_READY","error_message":"Some(\"No-op provider is never ready\")","evaluation_context":"EvaluationContext { targeting_key: None, custom_fields: {} }","file":"src/hooks/logging.rs","flag_key":"my_feature","level":"ERROR","line":166,"message":"Error stage","module":"open_feature::hooks::logging::structured","provider_name":"No-op Provider","target":"open_feature","timestamp":1736537120828}
 ```
 
 ### Named clients
@@ -369,6 +408,28 @@ Please refer to the documentation of the provider you're using to see what event
 -->
 
 <!-- TODO: code example of a PROVIDER_CONFIGURATION_CHANGED event for the client and a PROVIDER_STALE event for the API -->
+
+### Tracking
+
+Tracking lets you associate user actions (such as a conversion) with feature flag evaluations, so an experimentation or analytics backend can measure the impact of a flag.
+It is a fire-and-forget operation: `Client::track` accepts a required event name, an optional evaluation context (merged with the client and global context, like flag evaluation), and optional `TrackingEventDetails`.
+
+```rust
+use open_feature::{EvaluationContext, TrackingEventDetails};
+
+let context = EvaluationContext::default().with_targeting_key("user-123");
+let details = TrackingEventDetails::builder()
+    .value(49.99) // an optional scalar amount, e.g. the value of a purchase
+    .build()
+    .with_field("currency", "USD"); // arbitrary custom fields
+
+client
+    .track("checkout-completed", Some(&context), Some(details))
+    .await;
+```
+
+Whether a tracking event has any effect depends on the provider: a provider records tracking events by overriding `FeatureProvider::track` (the default implementation is a no-op).
+See [`examples/tracking.rs`](examples/tracking.rs) for a complete example.
 
 ### Shutdown
 

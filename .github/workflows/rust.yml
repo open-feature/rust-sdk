@@ -26,7 +26,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           toolchain: ${{ matrix.rust }}
 
@@ -39,13 +39,16 @@ jobs:
       - name: Build without default features
         run: cargo build --verbose --no-default-features
 
+      - name: Test structured logging
+        run: cargo test --features structured-logging --test logging
+
   lint:
     runs-on: ubuntu-latest
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           toolchain: stable
           components: rustfmt, clippy
@@ -56,15 +59,56 @@ jobs:
       - name: Check code quality
         run: cargo clippy -- -D warnings
 
+  # Runs the OpenFeature Gherkin suite. It fails when a scenario's result differs from
+  # tests/conformance/expected-failures.txt or a step has no definition.
+  conformance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+        with:
+          toolchain: stable
+
+      - name: Run Gherkin conformance suite
+        shell: bash
+        run: |
+          set +e
+          cargo test --features serde_json --test conformance 2>&1 | tee conformance.log
+          status=${PIPESTATUS[0]}
+          {
+            echo '### OpenFeature Gherkin conformance'
+            echo '```'
+            awk '/^\[Summary\]/{p=1} /^error: test failed/{exit} p' conformance.log
+            echo '```'
+            echo '#### Failed steps'
+            echo '```'
+            grep '✘' conformance.log | sed 's/^ *✘ *//' | sort | uniq -c | sort -rn
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$status"
+
   msrv:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions-rust-lang/setup-rust-toolchain@a188e68d0fd2bd36ad51dccb2b07ba6e75105f30 # v2.0.1
+      - uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
         with:
           toolchain: stable
-      - uses: taiki-e/install-action@9f78f439ff4ba5688fff80825994fe9316579347 # v2.90.17
+      - uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
         with:
           tool: cargo-msrv
       - name: Check MSRV
         run: cargo msrv verify --output-format json
+
+  ci-gate:
+    name: CI Gate
+    if: always()
+    needs: [test, lint, msrv]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: open-feature/.github/actions/ci-gate@ce08d12fe76df42671d9fe1c4ef973c6f9ca71ec # main
+        with:
+          needs-json: ${{ toJSON(needs) }}
