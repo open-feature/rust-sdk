@@ -394,7 +394,7 @@ impl Client {
         }
 
         // INFO: Run the resolution
-        let result = resolve(&*provider, flag_key, &context)
+        let mut result = resolve(&*provider, flag_key, &context)
             .await
             .map(|details| details.into_evaluation_details(flag_key));
 
@@ -409,6 +409,7 @@ impl Client {
                     evaluation_details = EvaluationDetails::error_reason(flag_key, T::default());
                     self.error_hooks(after_hooks(), &mut hook_context, &error, hints)
                         .await;
+                    result = Err(error);
                 } else {
                     evaluation_details = details;
                 }
