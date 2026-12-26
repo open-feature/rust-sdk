@@ -3,8 +3,8 @@ use std::{future::Future, pin::Pin, sync::Arc};
 use crate::{
     provider::{FeatureProvider, ResolutionDetails},
     EvaluationContext, EvaluationDetails, EvaluationError, EvaluationErrorCode, EvaluationOptions,
-    EvaluationResult, Hook, HookContext, HookData, HookHints, HookWrapper, StructValue,
-    TrackingEventDetails, Value,
+    EvaluationResult, EventDetails, EventHandlerId, Hook, HookContext, HookData, HookHints,
+    HookWrapper, ProviderEvent, StructValue, TrackingEventDetails, Value,
 };
 
 use super::{
@@ -58,6 +58,28 @@ impl Client {
     /// Set evaluation context to the client.
     pub fn set_evaluation_context(&mut self, evaluation_context: EvaluationContext) {
         self.evaluation_context = evaluation_context;
+    }
+
+    /// Add a handler for `event`, emitted by the provider this client uses, and return its id for
+    /// [`Self::remove_handler`].
+    ///
+    /// The handler also runs at once if that provider is already in the state `event` leads to,
+    /// such as READY. Handlers persist across provider changes.
+    ///
+    /// Handlers run synchronously, normally on the thread that emits the event. Keep them short,
+    /// and spawn heavy work. See [`OpenFeature::add_handler`](crate::OpenFeature::add_handler).
+    pub fn add_handler<F>(&self, event: ProviderEvent, handler: F) -> EventHandlerId
+    where
+        F: Fn(&EventDetails) + Send + Sync + 'static,
+    {
+        self.provider_registry
+            .add_client_handler(&self.metadata.name, event, Arc::new(handler))
+    }
+
+    /// Remove a handler added by [`Self::add_handler`]. An event that was already being processed
+    /// may still run it once.
+    pub fn remove_handler(&self, id: EventHandlerId) {
+        self.provider_registry.remove_handler(id);
     }
 
     /// Track a user action, associating it with the given `event_name` and optional tracking
@@ -624,7 +646,9 @@ mod tests {
     async fn get_value() {
         // Test bool.
         let mut provider = MockFeatureProvider::new();
-        provider.expect_initialize().returning(|_| {});
+        provider.expect_set_event_emitter().return_const(());
+        provider.expect_emits_lifecycle_events().return_const(false);
+        provider.expect_initialize().returning(|_| Ok(()));
         provider.expect_hooks().return_const(vec![]);
         provider
             .expect_metadata()
@@ -728,7 +752,9 @@ mod tests {
     #[tokio::test]
     async fn get_details() {
         let mut provider = MockFeatureProvider::new();
-        provider.expect_initialize().returning(|_| {});
+        provider.expect_set_event_emitter().return_const(());
+        provider.expect_emits_lifecycle_events().return_const(false);
+        provider.expect_initialize().returning(|_| Ok(()));
         provider.expect_hooks().return_const(vec![]);
         provider
             .expect_metadata()
@@ -784,7 +810,9 @@ mod tests {
     #[tokio::test]
     async fn get_details_flag_metadata() {
         let mut provider = MockFeatureProvider::new();
-        provider.expect_initialize().returning(|_| {});
+        provider.expect_set_event_emitter().return_const(());
+        provider.expect_emits_lifecycle_events().return_const(false);
+        provider.expect_initialize().returning(|_| Ok(()));
         provider.expect_hooks().return_const(vec![]);
         provider
             .expect_metadata()
@@ -820,7 +848,9 @@ mod tests {
     #[tokio::test]
     async fn with_hook() {
         let mut provider = MockFeatureProvider::new();
-        provider.expect_initialize().returning(|_| {});
+        provider.expect_set_event_emitter().return_const(());
+        provider.expect_emits_lifecycle_events().return_const(false);
+        provider.expect_initialize().returning(|_| Ok(()));
 
         let client = create_client(provider).await;
 
@@ -832,7 +862,9 @@ mod tests {
     #[tokio::test]
     async fn with_logging_hook() {
         let mut provider = MockFeatureProvider::new();
-        provider.expect_initialize().returning(|_| {});
+        provider.expect_set_event_emitter().return_const(());
+        provider.expect_emits_lifecycle_events().return_const(false);
+        provider.expect_initialize().returning(|_| Ok(()));
 
         let client = create_client(provider).await;
 
@@ -852,7 +884,9 @@ mod tests {
     #[tokio::test]
     async fn track_forwards_merged_context_and_details_to_provider() {
         let mut provider = MockFeatureProvider::new();
-        provider.expect_initialize().returning(|_| {});
+        provider.expect_set_event_emitter().return_const(());
+        provider.expect_emits_lifecycle_events().return_const(false);
+        provider.expect_initialize().returning(|_| Ok(()));
         provider
             .expect_metadata()
             .return_const(ProviderMetadata::default());
@@ -946,7 +980,10 @@ mod tests {
 
     async fn create_client(provider: impl FeatureProvider) -> Client {
         let provider_registry = ProviderRegistry::default();
-        provider_registry.set_named("custom", provider).await;
+        provider_registry
+            .set_named("custom", provider)
+            .await
+            .unwrap();
 
         Client::new(
             "custom",
@@ -963,7 +1000,10 @@ mod tests {
         global_evaluation_context: EvaluationContext,
     ) -> Client {
         let provider_registry = ProviderRegistry::default();
-        provider_registry.set_named("custom", provider).await;
+        provider_registry
+            .set_named("custom", provider)
+            .await
+            .unwrap();
 
         Client::new(
             "custom",

@@ -4,10 +4,15 @@
 //! error, and the step fails with a message that names the missing API. Each function says
 //! which API it stands in for.
 
+use std::sync::{Arc, Mutex};
+
 use open_feature::{
-    provider::{FeatureProvider, ProviderMetadata, ResolutionDetails},
+    provider::{
+        FeatureProvider, ProviderError, ProviderMetadata, ProviderStatus, ResolutionDetails,
+    },
     Client, EvaluationContext, EvaluationContextFieldValue, EvaluationDetails, EvaluationError,
-    EvaluationErrorCode, EvaluationOptions, EvaluationResult, OpenFeature, StructValue, Value,
+    EvaluationErrorCode, EvaluationOptions, EvaluationResult, EventDetails, OpenFeature,
+    ProviderEvent, ProviderEventEmitter, StructValue, Value,
 };
 
 use crate::provider::{FlagType, InMemoryFlags, Resolution};
@@ -83,6 +88,7 @@ pub struct ConformanceProvider {
     metadata: ProviderMetadata,
     flags: InMemoryFlags,
     mode: Mode,
+    emitter: Arc<Mutex<Option<ProviderEventEmitter>>>,
 }
 
 impl ConformanceProvider {
@@ -91,6 +97,7 @@ impl ConformanceProvider {
             metadata: ProviderMetadata::new(format!("conformance-{mode:?}")),
             flags,
             mode,
+            emitter: Arc::default(),
         }
     }
 
@@ -155,6 +162,24 @@ fn to_struct(json: serde_json::Value) -> Option<StructValue> {
 
 #[open_feature::async_trait]
 impl FeatureProvider for ConformanceProvider {
+    async fn initialize(&mut self, _context: &EvaluationContext) -> Result<(), ProviderError> {
+        let error = |code| {
+            Err(ProviderError::builder()
+                .code(code)
+                .message(format!("Provider in {:?} state", self.mode))
+                .build())
+        };
+        match self.mode {
+            Mode::Error => error(EvaluationErrorCode::General("error".into())),
+            Mode::Fatal => error(fatal_code()),
+            _ => Ok(()),
+        }
+    }
+
+    fn set_event_emitter(&mut self, emitter: ProviderEventEmitter) {
+        *self.emitter.lock().unwrap() = Some(emitter);
+    }
+
     fn metadata(&self) -> &ProviderMetadata {
         &self.metadata
     }
@@ -205,19 +230,39 @@ impl FeatureProvider for ConformanceProvider {
 
 /// Register `provider` for `domain` ("" for the default provider).
 ///
-/// The SDK has no provider events, so a provider cannot announce that it became stale.
+/// A stale provider announces it with an event once it is registered.
 pub async fn register(api: &mut OpenFeature, domain: &str, provider: ConformanceProvider) {
+    let (emitter, mode) = (provider.emitter.clone(), provider.mode);
+
     if domain.is_empty() {
         api.set_provider(provider).await;
     } else {
         api.set_named_provider(domain, provider).await;
     }
+
+    if mode == Mode::Stale {
+        let emitter = emitter.lock().unwrap().clone().unwrap();
+        emitter.emit(ProviderEvent::Stale, EventDetails::default());
+    }
 }
 
-/// The status of the provider the client uses, if the SDK exposes one. Neither `OpenFeature` nor
-/// `Client` has a provider status accessor.
-pub async fn provider_status(_client: &Client) -> Option<String> {
-    None
+/// The status of the provider bound to `domain` ("" for the default provider). `Client` has no
+/// status accessor, so this asks `OpenFeature`. The SDK has no FATAL status.
+pub async fn provider_status(api: &OpenFeature, domain: &str) -> Option<String> {
+    let status = if domain.is_empty() {
+        api.provider_status().await
+    } else {
+        api.named_provider_status(domain).await?
+    };
+    Some(
+        match status {
+            ProviderStatus::NotReady => "NOT_READY",
+            ProviderStatus::Ready => "READY",
+            ProviderStatus::Error => "ERROR",
+            ProviderStatus::STALE => "STALE",
+        }
+        .into(),
+    )
 }
 
 // ------------------------------------------------------------

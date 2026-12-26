@@ -40,11 +40,8 @@ evaluation_v2.feature:451: DISABLED reason
 evaluation_v2.feature:456: DISABLED reason
 evaluation_v2.feature:457: DISABLED reason
 evaluation_v2.feature:462: DISABLED reason
-evaluation_v2.feature:474: Provider status accessibility
 evaluation_v2.feature:475: Provider status accessibility
-evaluation_v2.feature:476: Provider status accessibility
 evaluation_v2.feature:477: Provider status accessibility
-evaluation_v2.feature:478: Provider status accessibility
 evaluation_v2.feature:494: Evaluation context immutability
 hooks.feature:23: Flag not found
 hooks.feature:37: Type error

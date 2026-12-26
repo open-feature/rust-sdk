@@ -348,9 +348,9 @@ async fn provider_in_state(world: &mut OfWorld, state: String) {
 
 #[then(regex = r#"^the provider status should be "(.*)"$"#)]
 async fn provider_status(world: &mut OfWorld, expected: String) {
-    let status = compat::provider_status(world.client.as_ref().unwrap())
+    let status = compat::provider_status(&world.api, &world.domain)
         .await
-        .expect("the SDK has no provider status accessor");
+        .expect("no provider is bound to the domain");
     assert_eq!(status, expected);
 }
 
