@@ -34,10 +34,22 @@ spec = { path = "spec" }
 tokio = { version = "1.40", features = ["sync", "rt-multi-thread", "macros", "time"] }
 
 [features]
-default = ["test-util", "dep:log"]
+default = ["test-util", "log"]
 test-util = ["dep:mockall"]
 serde_json = ["dep:serde_json"]
 structured-logging = ["log?/kv"]
+
+[[example]]
+name = "hook_data"
+required-features = ["log"]
+
+[[example]]
+name = "hooks"
+required-features = ["log"]
+
+[[example]]
+name = "logging"
+required-features = ["log"]
 
 # OpenFeature Gherkin conformance suite (tests/conformance/features, copied from open-feature/spec).
 [[test]]
