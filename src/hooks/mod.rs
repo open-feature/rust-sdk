@@ -11,7 +11,9 @@ pub use data::HookData;
 mod hint_value;
 pub use hint_value::HookHintValue;
 
+#[cfg(feature = "log")]
 mod logging;
+#[cfg(feature = "log")]
 pub use logging::LoggingHook;
 
 // ============================================================
