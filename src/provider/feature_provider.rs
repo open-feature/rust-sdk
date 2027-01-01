@@ -2,7 +2,7 @@ use async_trait::async_trait;
 
 use crate::{EvaluationContext, EvaluationResult, StructValue, TrackingEventDetails};
 
-use super::ResolutionDetails;
+use super::{ProviderError, ResolutionDetails};
 
 // ============================================================
 //  FeatureProvider
@@ -27,20 +27,30 @@ pub trait FeatureProvider: Send + Sync + 'static {
     /// The provider MAY define an initialize function which accepts the global evaluation
     /// context as an argument and performs initialization logic relevant to the provider.
     ///
-    /// Note the following rules:
-    /// * The provider MUST set its status field/accessor to READY if its initialize function
-    /// terminates normally.
-    /// * The provider MUST set its status field to ERROR if its initialize function terminates
-    /// abnormally.
-    /// * The provider SHOULD indicate an error if flag resolution is attempted before the provider
+    /// If initialization fails to render the provider ready to evaluate flags, return a
+    /// [`ProviderError`]. Until the SDK supports provider events, it records the provider's status
+    /// from the result: READY when `initialize` returns `Ok`, ERROR when it returns `Err`.
+    ///
+    /// The SDK calls `initialize` before the provider replaces the previously registered one, and
+    /// without holding the provider registry lock, so evaluations keep using the previous provider
+    /// until `initialize` returns. A provider set through [`crate::OpenFeature::singleton_mut`] is
+    /// initialized while that lock is held, so `initialize` must not call
+    /// [`crate::OpenFeature::singleton`] or [`crate::OpenFeature::singleton_mut`].
+    ///
+    /// The provider SHOULD indicate an error if flag resolution is attempted before the provider
     /// is ready.
     #[allow(unused_variables)]
-    async fn initialize(&mut self, context: &EvaluationContext) {}
+    async fn initialize(&mut self, context: &EvaluationContext) -> Result<(), ProviderError> {
+        Ok(())
+    }
 
     /// The provider MAY define a status field/accessor which indicates the readiness of the
     /// provider, with possible values NOT_READY, READY, or ERROR.
     ///
     /// Providers without this field can be assumed to be ready immediately.
+    ///
+    /// The SDK does not read this value. It reports the status it recorded from `initialize`; see
+    /// [`crate::OpenFeature::provider_status`].
     fn status(&self) -> ProviderStatus {
         ProviderStatus::Ready
     }
@@ -124,7 +134,7 @@ impl ProviderMetadata {
 // ============================================================
 
 /// The status of a feature provider.
-#[derive(Default, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum ProviderStatus {
     /// The provider has not been initialized.
     #[default]

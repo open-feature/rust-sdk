@@ -214,8 +214,8 @@ pub async fn register(api: &mut OpenFeature, domain: &str, provider: Conformance
     }
 }
 
-/// The status of the provider the client uses, if the SDK exposes one. Neither `OpenFeature` nor
-/// `Client` has a provider status accessor.
+/// The status of the provider the client uses, if `Client` exposes it. Only `OpenFeature` has
+/// provider status accessors, and the scenarios check the client (spec 1.7.1).
 pub async fn provider_status(_client: &Client) -> Option<String> {
     None
 }

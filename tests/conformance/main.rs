@@ -350,7 +350,7 @@ async fn provider_in_state(world: &mut OfWorld, state: String) {
 async fn provider_status(world: &mut OfWorld, expected: String) {
     let status = compat::provider_status(world.client.as_ref().unwrap())
         .await
-        .expect("the SDK has no provider status accessor");
+        .expect("`Client` has no provider status accessor");
     assert_eq!(status, expected);
 }
 
