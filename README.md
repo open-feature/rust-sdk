@@ -154,7 +154,7 @@ See [here](https://docs.rs/open-feature/latest/open_feature/index.html) for the 
 | ✅      | [Hooks](#hooks)                 | Add functionality to various stages of the flag evaluation life-cycle.                                                             |
 | ✅      | [Logging](#logging)             | Integrate with popular logging packages.                                                                                           |
 | ✅      | [Named clients](#named-clients) | Utilize multiple providers in a single application.                                                                                |
-| ❌      | [Eventing](#eventing)           | React to state changes in the provider or flag management system.                                                                  |
+| ⚠️      | [Eventing](#eventing)           | React to state changes in the provider or flag management system.                                                                  |
 | ✅      | [Tracking](#tracking)           | Associate user actions with feature flag evaluations.                                                                              |
 | ✅      | [Shutdown](#shutdown)           | Gracefully clean up a provider during application shutdown.                                                                        |
 | ✅      | [Extending](#extending)         | Extend OpenFeature with custom providers and hooks.                                                                                |
@@ -182,6 +182,14 @@ Once you've added a provider as a dependency, it can be registered with OpenFeat
 // You must `await` it to let the provider's initialization to finish.
 let mut api = OpenFeature::singleton_mut().await;
 api.set_provider(NoOpProvider::default()).await;
+```
+
+To find out whether the provider initialized, use `set_provider_and_wait`. It returns the error from the provider's `initialize` function, if any. The provider is set either way.
+
+```rust
+if let Err(error) = api.set_provider_and_wait(NoOpProvider::default()).await {
+    eprintln!("The provider is not ready: {error}");
+}
 ```
 
 In some situations, it may be beneficial to register multiple providers in the same application.
@@ -397,17 +405,44 @@ assert_eq!(client.get_int_value("key", None, None).await.unwrap(), 42);
 ```
 ### Eventing
 
-Events are not yet available in the Rust SDK.
-
-<!-- TOOD: Uncomment it when we support events
 Events allow you to react to state changes in the provider or underlying flag management system, such as flag definition changes, provider readiness, or error conditions.
 Initialization events (`PROVIDER_READY` on success, `PROVIDER_ERROR` on failure) are dispatched for every provider.
 Some providers support additional events, such as `PROVIDER_CONFIGURATION_CHANGED`.
 
 Please refer to the documentation of the provider you're using to see what events are supported.
--->
 
-<!-- TODO: code example of a PROVIDER_CONFIGURATION_CHANGED event for the client and a PROVIDER_STALE event for the API -->
+API handlers run for events from any provider. Client handlers run only for events from the provider that client uses.
+A handler added when its provider is already in the matching state, such as READY, runs at once.
+
+```rust
+let api = OpenFeature::singleton().await;
+let id = api.add_handler(ProviderEvent::Stale, |details: &EventDetails| {
+    println!("{} may serve outdated flags", details.provider_name);
+});
+
+let client = api.create_client();
+client.add_handler(ProviderEvent::ConfigurationChanged, |details: &EventDetails| {
+    println!("Flags changed: {:?}", details.flags_changed);
+});
+
+// Later:
+api.remove_handler(id);
+```
+
+Handlers run synchronously, normally on the thread that emits the event, one event at a time and in the order the provider emitted them. A slow handler therefore delays the provider and the handlers after it, so keep handlers short and spawn longer work.
+
+A provider emits events through the `ProviderEventEmitter` that the SDK passes to `FeatureProvider::set_event_emitter`:
+
+```rust
+fn set_event_emitter(&mut self, emitter: ProviderEventEmitter) {
+    self.emitter = Some(emitter);
+}
+
+// Later, after a configuration update:
+emitter.emit(ProviderEvent::ConfigurationChanged, EventDetails::default());
+```
+
+A provider that emits its own `PROVIDER_READY` and `PROVIDER_ERROR` during `initialize` returns `true` from `FeatureProvider::emits_lifecycle_events`. Otherwise, or if the provider emits no such event before `initialize` returns, the SDK emits one when `initialize` returns.
 
 ### Tracking
 

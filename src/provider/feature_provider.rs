@@ -1,8 +1,10 @@
 use async_trait::async_trait;
 
-use crate::{EvaluationContext, EvaluationResult, StructValue, TrackingEventDetails};
+use crate::{
+    EvaluationContext, EvaluationResult, ProviderEventEmitter, StructValue, TrackingEventDetails,
+};
 
-use super::ResolutionDetails;
+use super::{ProviderError, ResolutionDetails};
 
 // ============================================================
 //  FeatureProvider
@@ -27,20 +29,49 @@ pub trait FeatureProvider: Send + Sync + 'static {
     /// The provider MAY define an initialize function which accepts the global evaluation
     /// context as an argument and performs initialization logic relevant to the provider.
     ///
-    /// Note the following rules:
-    /// * The provider MUST set its status field/accessor to READY if its initialize function
-    /// terminates normally.
-    /// * The provider MUST set its status field to ERROR if its initialize function terminates
-    /// abnormally.
-    /// * The provider SHOULD indicate an error if flag resolution is attempted before the provider
+    /// If initialization fails to render the provider ready to evaluate flags, return a
+    /// [`ProviderError`]. The SDK records the provider's status from the result: READY when
+    /// `initialize` returns `Ok`, ERROR when it returns `Err`.
+    ///
+    /// The SDK calls `initialize` before the provider replaces the previously registered one, and
+    /// without holding the provider registry lock, so evaluations keep using the previous provider
+    /// until `initialize` returns.
+    ///
+    /// The provider SHOULD indicate an error if flag resolution is attempted before the provider
     /// is ready.
     #[allow(unused_variables)]
-    async fn initialize(&mut self, context: &EvaluationContext) {}
+    async fn initialize(&mut self, context: &EvaluationContext) -> Result<(), ProviderError> {
+        Ok(())
+    }
+
+    /// The SDK calls this before `initialize` with the emitter the provider uses to signal events,
+    /// such as `ProviderEvent::ConfigurationChanged` after a configuration update. Providers that
+    /// emit no events can ignore it.
+    ///
+    /// Unless [`Self::emits_lifecycle_events`] returns true, the SDK emits READY or ERROR itself
+    /// when `initialize` returns.
+    #[allow(unused_variables)]
+    fn set_event_emitter(&mut self, emitter: ProviderEventEmitter) {}
+
+    /// Return true if the provider emits its own lifecycle events: `ProviderEvent::Ready` before
+    /// `initialize` returns `Ok`, and `ProviderEvent::Error` before it returns `Err`. The SDK then
+    /// derives the provider status only from the provider's events, and emits none itself. If the
+    /// provider emits no event that sets its status (READY, ERROR or STALE) before `initialize`
+    /// returns, for example because it does not implement `initialize`, the SDK emits READY or
+    /// ERROR from the result instead.
+    ///
+    /// The default, false, keeps the legacy behavior: the SDK emits READY or ERROR after
+    /// `initialize` returns. Spec v0.9.0 deprecates that behavior (spec 2.8, Appendix E).
+    fn emits_lifecycle_events(&self) -> bool {
+        false
+    }
 
     /// The provider MAY define a status field/accessor which indicates the readiness of the
     /// provider, with possible values NOT_READY, READY, or ERROR.
     ///
     /// Providers without this field can be assumed to be ready immediately.
+    ///
+    /// The SDK does not read it: the status it reports comes from the provider's events.
     fn status(&self) -> ProviderStatus {
         ProviderStatus::Ready
     }
@@ -124,7 +155,7 @@ impl ProviderMetadata {
 // ============================================================
 
 /// The status of a feature provider.
-#[derive(Default, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum ProviderStatus {
     /// The provider has not been initialized.
     #[default]
